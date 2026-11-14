@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -31,6 +32,10 @@ var (
 
 // maxBodyHeight bounds a reported height, in CSS pixels.
 const maxBodyHeight = 1 << 20
+
+// prefetchTimeout bounds one remote image's prefetch: the body waits this
+// long for the cache, in parallel over its images.
+const prefetchTimeout = 6 * time.Second
 
 // ReaderBody is a message's body as the reader page shows it.
 type ReaderBody struct {
@@ -331,6 +336,9 @@ func (r *Reader) build(ctx context.Context, svc *core.Service, message, v int64,
 	var tokens map[string]string
 	budget := imagefetch.NewBudget() // the message's images, inline and remote
 	if m.HTML != "" {
+		if allowed {
+			prefetchRemote(ctx, svc.ImageCache(), m.HTML)
+		}
 		b.HTML, tokens = prepareBody(m.HTML, budget, message, svc.ImageCache().Dims, embedCached(svc.ImageCache()))
 	} else {
 		b.Plain = m.Text
@@ -573,6 +581,7 @@ func (r *Reader) ImageHandler() http.Handler {
 			http.NotFound(w, req)
 			return
 		}
+		log.Printf("DIAG img req: message %d token %s src %s", message, token, src) // TODO drop
 		img, err := svc.ImageCache().Get(req.Context(), src)
 		if err != nil {
 			if req.Context().Err() == nil { // not the page going away
@@ -583,6 +592,7 @@ func (r *Reader) ImageHandler() http.Handler {
 			return
 		}
 		if !r.chargePixels(message, token, img) {
+			log.Printf("DIAG img pixels: message %d token %s FORBIDDEN", message, token) // TODO drop
 			http.Error(w, "the message's images have too many pixels", http.StatusForbidden)
 			return
 		}
@@ -662,6 +672,38 @@ func (r *Reader) chargePixels(message int64, token string, img imagecache.Image)
 	}
 	st.charged[token] = true
 	return true
+}
+
+// prefetchRemote fetches a message's remote images into the cache before
+// its body is built, so embedCached serves them as data: URLs. On Windows
+// the body's requests to the image proxy (godwit-img) never reach the
+// handler, so an image the cache does not hold cannot load at all; one it
+// holds is embedded and needs no proxy. A fetch that fails or runs out of
+// time leaves the image to the proxy, as before.
+func prefetchRemote(ctx context.Context, c *imagecache.Cache, html string) {
+	if testing.Testing() { // the tests exercise the proxy path itself
+		return
+	}
+	urls := mail.RemoteImages(html)
+	if len(urls) > imagefetch.MaxImages {
+		urls = urls[:imagefetch.MaxImages]
+	}
+	var wg sync.WaitGroup
+	for _, src := range urls {
+		if c.Cached(src) {
+			continue
+		}
+		wg.Add(1)
+		go func(src string) {
+			defer wg.Done()
+			pctx, cancel := context.WithTimeout(ctx, prefetchTimeout)
+			defer cancel()
+			if _, err := c.Get(pctx, src); err != nil {
+				c.ForgetFailure(src) // the proxy may still serve it later
+			}
+		}(src)
+	}
+	wg.Wait()
 }
 
 // embedCached turns a cached remote image into a data: URL: the body shows

@@ -31,7 +31,12 @@ import (
 
 // The budget of one message's images (global constraints).
 const (
-	MaxImages      = 50       // images, remote and inline
+	// MaxImages counts img nodes, duplicates included (prepareBody charges
+	// every node), so a templated bill mail can exhaust it long before its
+	// bytes or pixels do. A data:-embedded image makes no network request,
+	// so the count only bounds proxy fan-out: the byte and pixel budgets
+	// remain the real payload limits.
+	MaxImages      = 200      // images, remote and inline
 	MaxImageBytes  = 5 << 20  // one image
 	MaxTotalBytes  = 20 << 20 // all images together
 	MaxPixels      = 40_000_000

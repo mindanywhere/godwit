@@ -693,7 +693,7 @@ func TestReaderInlineImageBudgets(t *testing.T) {
 	huge := dataPNG(pngHeader(10000, 5000)) // 50 MP
 	var sb strings.Builder
 	fmt.Fprintf(&sb, `<p>inline</p><img src="%s" alt="big"><img src="%s" alt="huge">`, big, huge)
-	for i := range 51 {
+	for i := range 201 {
 		fmt.Fprintf(&sb, `<img src="%s" alt="n%d">`, small, i)
 	}
 	inline := sb.String()
@@ -711,7 +711,7 @@ func TestReaderInlineImageBudgets(t *testing.T) {
 	k := f.page(7)
 	b, err := f.p.Load(pageCtx(k))
 	require.NoError(t, err)
-	assert.Equal(t, 50, strings.Count(b.HTML, `src="data:`), "50 inline images kept")
+	assert.Equal(t, 200, strings.Count(b.HTML, `src="data:`), "200 inline images kept")
 	doc, err := html.Parse(strings.NewReader(b.HTML))
 	require.NoError(t, err)
 	srcOf := map[string]string{}
@@ -721,12 +721,12 @@ func TestReaderInlineImageBudgets(t *testing.T) {
 			srcOf[alt] = src
 		}
 	}
-	for _, alt := range []string{"big", "huge", "n50"} {
+	for _, alt := range []string{"big", "huge", "n200"} {
 		s, ok := srcOf[alt]
 		assert.True(t, ok, "%s kept with its alt", alt)
 		assert.Empty(t, s, "%s has no src", alt)
 	}
-	assert.NotEmpty(t, srcOf["n49"])
+	assert.NotEmpty(t, srcOf["n199"])
 
 	f.r.Allow(7)
 	b = f.waitEmitted(t, k)

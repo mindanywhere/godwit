@@ -9,6 +9,8 @@ import (
 	"log"
 	"net/http"
 	"strings"
+
+	"github.com/egoist/mygo/ui"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -94,9 +96,18 @@ func main() {
 	}
 	mygo.App.SetName("imgproto")
 	mygo.App.WhenReady(func() {
-		win := mygo.NewWindow(mygo.WindowOptions{Title: "imgproto", Width: 300, Height: 260})
+		var v *mygo.WebView
+		win := mygo.NewWindow(mygo.WindowOptions{
+			Title: "imgproto", Width: 300, Height: 260,
+			Content: ui.View(func(c *ui.Context) { ui.WebView(c, v).Grow(1) }),
+		})
 		win.Show()
-		win.Page().LoadURL("probe://localhost/")
+		// Embedded web view, as the reader's body view is (ui.NativeWebView).
+		var err error
+		v, err = win.NewWebView(mygo.WebViewOptions{URL: "probe://localhost/"})
+		if err != nil {
+			log.Printf("embedded web view: %v", err)
+		}
 		log.Printf("%s window up", ts())
 		go func() {
 			for range 30 {

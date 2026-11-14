@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/egoist/mygo/plugins/sqlite"
+	"github.com/emersion/go-imap/v2"
 	"github.com/godwit-email/godwit/core/mailsync"
 	"github.com/godwit-email/godwit/core/store"
 )
@@ -18,6 +20,114 @@ import (
 
 // PurgeDays are the purge periods offered: never, a day, a week and a month.
 var PurgeDays = []int{0, 1, 7, 30}
+
+// CreateFolder creates a mail folder on the account's IMAP server (CREATE) and
+// mirrors it into the folders table, so it shows at once and its mail syncs
+// from the next round on. An existing name is not an error: its folder comes
+// back. The worker wakes to mirror the new mailbox's uidvalidity and counts.
+func (s *Service) CreateFolder(ctx context.Context, accountID int64, name string) (int64, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return 0, errors.New("folder name cannot be empty")
+	}
+	if strings.EqualFold(name, "inbox") {
+		return 0, errors.New("INBOX is the server's, it cannot be created")
+	}
+	s.editMu.Lock()
+	defer s.editMu.Unlock()
+	rows, err := s.db.Query(ctx, "SELECT id FROM folders WHERE account_id = ? AND name = ?", accountID, name)
+	if err != nil {
+		return 0, err
+	}
+	if len(rows.Values) > 0 { // already there, on the server or not
+		return store.Int(rows.Values[0][0]), nil
+	}
+	c, release, _, err := s.dialAccount(ctx, accountID, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer release()
+	if err := c.Create(name, nil).Wait(); err != nil {
+		return 0, err
+	}
+	var delim string
+	if list, lerr := c.List("", name, nil).Collect(); lerr == nil {
+		for _, d := range list {
+			if d.Mailbox == name {
+				delim = mailboxDelim(d)
+			}
+		}
+	}
+	res, err := s.db.Execute(ctx, "INSERT INTO folders(account_id, name, delim) VALUES (?, ?, ?) ON CONFLICT(account_id, name) DO NOTHING",
+		accountID, name, delim)
+	if err != nil {
+		return 0, err
+	}
+	var id int64
+	if res.Changes > 0 {
+		id = res.LastInsertID
+	} else { // a sync created it meanwhile
+		rows, err := s.db.Query(ctx, "SELECT id FROM folders WHERE account_id = ? AND name = ?", accountID, name)
+		if err != nil || len(rows.Values) == 0 {
+			return 0, err
+		}
+		id = store.Int(rows.Values[0][0])
+	}
+	s.wakeWorker(accountID) // the next sync sets uidvalidity and counts, and the UI refreshes on its events
+	return id, nil
+}
+
+// mailboxDelim is the folder's hierarchy delimiter, "" when flat.
+func mailboxDelim(d *imap.ListData) string {
+	if d.Delim == 0 {
+		return ""
+	}
+	return string(d.Delim)
+}
+
+// DeleteFolder deletes a mail folder on the account's IMAP server (DELETE) and
+// drops its row, whose cascade removes the messages it mirrors. The folder must
+// be empty and hold no role (trash, junk, sent, drafts or archive): mail inside
+// would be expunged with it, and a role's folder is where moves and purges land.
+// INBOX cannot be deleted. The worker wakes so the UI drops the row at once.
+func (s *Service) DeleteFolder(ctx context.Context, accountID, folderID int64) error {
+	s.editMu.Lock()
+	defer s.editMu.Unlock()
+	rows, err := s.db.Query(ctx, "SELECT name, local, role, role_override FROM folders WHERE id = ? AND account_id = ?", folderID, accountID)
+	if err != nil {
+		return err
+	}
+	if len(rows.Values) == 0 {
+		return fmt.Errorf("folder %d not found in account %d", folderID, accountID)
+	}
+	name, local := store.Str(rows.Values[0][0]), store.Int(rows.Values[0][1])
+	if store.Str(rows.Values[0][2]) != "" || store.Str(rows.Values[0][3]) != "" || strings.EqualFold(name, "inbox") {
+		return fmt.Errorf("folder %q holds a role (trash, junk, sent, drafts or archive) and cannot be deleted", name)
+	}
+	if local != 0 {
+		return fmt.Errorf("folder %q is a local archive folder, not on the server", name)
+	}
+	rows, err = s.db.Query(ctx, "SELECT count(*) FROM messages WHERE folder_id = ?", folderID)
+	if err != nil {
+		return err
+	}
+	if n := store.Int(rows.Values[0][0]); n > 0 {
+		return fmt.Errorf("folder %q still holds %d messages: move them out first", name, n)
+	}
+	c, release, _, err := s.dialAccount(ctx, accountID, nil)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := c.Delete(name).Wait(); err != nil {
+		return err
+	}
+	if _, err := s.db.Execute(ctx, "DELETE FROM folders WHERE id = ?", folderID); err != nil {
+		return err
+	}
+	s.wakeWorker(accountID)
+	return nil
+}
 
 // Purge is an account's junk or trash purge. Days 0 is never. Blocked is set
 // while the server lacks UIDPLUS, so the purge is skipped.

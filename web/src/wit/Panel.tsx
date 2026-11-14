@@ -304,6 +304,7 @@ const batchTools = [
   "mark_as_unread",
   "star_mail",
   "unstar_mail",
+  "move_to_folder",
 ];
 
 export const isBatchAction = (a: Approval) => batchTools.includes(a.tool);
@@ -326,6 +327,8 @@ function BatchApprovalCard({
     ids?: number[];
     items?: { id: number; msg_id: number; subject: string; from: string; date: number }[];
     selected_ids?: number[];
+    folder_id?: number;
+    folder_name?: string;
   } = {};
   try {
     const v = JSON.parse(a.args || "{}");
@@ -375,6 +378,11 @@ function BatchApprovalCard({
     <div className="overflow-hidden rounded-xl border-[0.5px] bg-background shadow-(--shadow-xs)">
       <div className="flex flex-wrap items-center gap-2 border-b-[0.5px] bg-sidebar px-3.5 py-2.5 leading-5">
         <span className="font-semibold">{actionLabel}</span>
+        {args.folder_name && (
+          <span className="text-muted-foreground">
+            → {args.folder_name}
+          </span>
+        )}
         <span className="ml-auto flex gap-1.5">
           <Badge
             variant="outline"

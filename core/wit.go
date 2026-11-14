@@ -40,13 +40,17 @@ var askTools = []string{
 	"list_skills", "use_skill", "read_skill_file", "get_account_profile", "create_draft",
 	"move_to_trash", "archive_mail", "mark_as_spam", "mark_as_read", "mark_as_unread",
 	"star_mail", "unstar_mail", "unsubscribe", "get_all_links", "open_link_in_browser",
-	"reply_to_mail", "forward_mail", "delete_draft", proposeRuleTool, listRulesTool, askQuestionTool,
+	"reply_to_mail", "forward_mail", "delete_draft", "list_folders", "move_to_folder",
+	"create_folder", "delete_folder", proposeRuleTool, listRulesTool, askQuestionTool,
 }
 
 const (
 	askSystem = `You are Wit, the assistant of the Godwit mail app. Use tools to search, read and manage the user's mail, and to use skills. ` +
 		`You cannot send mail: drafts and triage actions require user approval in the UI. ` +
 		`When asked to act on emails (archive, trash, spam, read, star, unsubscribe), call the tool directly without asking confirmation first; execute only the requested action. ` +
+		`To file mail into a folder, first list_folders, then move_to_folder with the folder's id; say so when the folder does not exist. ` +
+		`If the folder does not exist, propose creating it with create_folder first (subfolders as a path, Work/Invoices), then move the mail. ` +
+		`To delete a folder, propose delete_folder with its id: only an empty folder without a role can go, so move its mail out first. ` +
 		`Before writing a draft, call get_account_profile for the account it goes from: sign with its name, follow its guidelines; never invent contact details. ` +
 		`Each mail a tool returns has an "id" and a "cite" tag, <mail id="N"/>; get_message, get_thread and classify_mail take that id. ` +
 		`When your answer draws on a mail, put its cite tag right after the claim, for example <mail id="2"/>. ` +
@@ -336,6 +340,31 @@ func (s *Service) registerAskTools() {
 		Description: "Propose deleting a draft. The user approves it before the draft is deleted. draft_id is the draft's id.",
 		Schema:      object(map[string]any{"draft_id": intProp}, "draft_id"),
 	}, Write: true, Exec: &executor{Prepare: s.prepareDeleteDraft, Apply: s.applyDeleteDraft}})
+
+	// Folders
+	read("list_folders", "List every account's mail folders with their ids, names and roles (inbox, trash, archive, junk or empty for a plain folder). "+
+		"folder_id of move_to_folder comes from here; local folders (local: true) accept no mail.",
+		object(map[string]any{}), s.listFolders)
+	s.mustRegister(toolDesc{Spec: ai.ToolSpec{
+		Name:        "move_to_folder",
+		Description: "Propose moving messages to one mail folder by their ids and the folder's id (from list_folders). The user approves it before any message is moved. All messages must be of the folder's account.",
+		Schema: object(map[string]any{
+			"ids":       map[string]any{"type": "array", "items": intProp, "minItems": 1},
+			"folder_id": intProp,
+		}, "ids", "folder_id"),
+	}, Write: true, Exec: &executor{Prepare: s.prepareMoveToFolder, Apply: s.applyBatchAction}})
+
+	// Folder creation
+	s.mustRegister(toolDesc{Spec: ai.ToolSpec{
+		Name:        "create_folder",
+		Description: "Propose creating a mail folder (with subfolders via a path, as Work/Invoices) on one account, by account_id (from list_folders) and name. The user approves it before it is created on the server. An existing name is not an error.",
+		Schema:      object(map[string]any{"account_id": intProp, "name": stringProp}, "account_id", "name"),
+	}, Write: true, Exec: &executor{Prepare: s.prepareCreateFolder, Apply: s.applyCreateFolder}})
+	s.mustRegister(toolDesc{Spec: ai.ToolSpec{
+		Name:        "delete_folder",
+		Description: "Propose deleting one empty mail folder from its account's server, by folder_id (from list_folders). The folder must be empty and hold no role (trash, junk, sent, drafts or archive). The user approves it before the folder is deleted.",
+		Schema:      object(map[string]any{"folder_id": intProp}, "folder_id"),
+	}, Write: true, Exec: &executor{Prepare: s.prepareDeleteFolder, Apply: s.applyDeleteFolder}})
 	s.registerRuleTool()
 	s.registerListRulesTool()
 }
@@ -914,6 +943,8 @@ type batchArgs struct {
 	IDs         []int       `json:"ids"`
 	Items       []batchItem `json:"items"`
 	SelectedIDs []int       `json:"selected_ids"`
+	FolderID    int64       `json:"folder_id,omitempty"` // move_to_folder
+	FolderName  string      `json:"folder_name,omitempty"`
 }
 
 func (s *Service) prepareBatchAction(act batchAction) func(context.Context, Conversation, json.RawMessage) (prepared, error) {
@@ -1024,8 +1055,21 @@ func (s *Service) applyBatchAction(ctx context.Context, a Approval) ([]sqlite.St
 	// the result says what was applied and what failed, never "nothing" after some.
 	applied := 0
 	var errs []error
-	for _, msgIDs := range byAccount {
-		if err := s.batchApply(ctx, action, msgIDs); err != nil {
+	var folderAcc int64 // move_to_folder: the folder's account, the only one it takes
+	if action == "move_to_folder" {
+		folderAcc = folderAccountOf(ctx, s.db, in.FolderID)
+	}
+	for acc, msgIDs := range byAccount {
+		var err error
+		switch {
+		case action == "move_to_folder" && acc != folderAcc:
+			err = fmt.Errorf("folder %q is on another account", in.FolderName)
+		case action == "move_to_folder":
+			err = s.Move(ctx, msgIDs, in.FolderID)
+		default:
+			err = s.batchApply(ctx, action, msgIDs)
+		}
+		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
@@ -1049,6 +1093,107 @@ func (s *Service) batchApply(ctx context.Context, action string, msgIDs []int64)
 		}
 	}
 	return fmt.Errorf("unknown batch action %q", action)
+}
+
+// listFolders is list_folders' run: every account's folders, folders to
+// move mail into included.
+func (s *Service) listFolders(ctx context.Context, _ json.RawMessage) (any, error) {
+	accs, err := s.ListAccounts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	type folderView struct {
+		ID   int64  `json:"id"`
+		Name string `json:"name"`
+		Role string `json:"role,omitempty"`
+		Local bool  `json:"local,omitempty"`
+	}
+	type accountFolders struct {
+		AccountID int64        `json:"account_id"`
+		Email     string       `json:"email"`
+		Folders   []folderView `json:"folders"`
+	}
+	out := make([]accountFolders, 0, len(accs))
+	for _, a := range accs {
+		fs, err := s.ListFolders(ctx, a.ID)
+		if err != nil {
+			return nil, err
+		}
+		views := make([]folderView, 0, len(fs))
+		for _, f := range fs {
+			views = append(views, folderView{ID: f.ID, Name: f.Name, Role: f.Role, Local: f.Local})
+		}
+		out = append(out, accountFolders{AccountID: a.ID, Email: a.Email, Folders: views})
+	}
+	return out, nil
+}
+
+// folderAccountOf is the account folder id belongs to, 0 when it does not exist.
+func folderAccountOf(ctx context.Context, db *store.DB, folderID int64) int64 {
+	rows, err := db.Query(ctx, "SELECT account_id FROM folders WHERE id = ?", folderID)
+	if err != nil || len(rows.Values) == 0 {
+		return 0
+	}
+	return store.Int(rows.Values[0][0])
+}
+
+// prepareMoveToFolder resolves the folder and the cited mail, and refuses a
+// local folder, a missing one, and mail of another account before approval.
+func (s *Service) prepareMoveToFolder(ctx context.Context, _ Conversation, raw json.RawMessage) (prepared, error) {
+	var in struct {
+		IDs      []int `json:"ids"`
+		FolderID int64 `json:"folder_id"`
+	}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return prepared{}, err
+	}
+	if len(in.IDs) == 0 {
+		return prepared{}, errors.New("ids cannot be empty")
+	}
+	rows, err := s.db.Query(ctx, "SELECT account_id, name, local FROM folders WHERE id = ?", in.FolderID)
+	if err != nil {
+		return prepared{}, err
+	}
+	if len(rows.Values) == 0 {
+		return prepared{}, fmt.Errorf("folder %d not found", in.FolderID)
+	}
+	folderAcc, folderName := store.Int(rows.Values[0][0]), store.Str(rows.Values[0][1])
+	if store.Int(rows.Values[0][2]) != 0 {
+		return prepared{}, fmt.Errorf("folder %q is a local archive folder and takes no mail", folderName)
+	}
+	items := make([]batchItem, 0, len(in.IDs))
+	for _, citeID := range in.IDs {
+		msgID, err := s.mailOf(ctx, runOf(ctx), citeID)
+		if err != nil {
+			return prepared{}, err
+		}
+		rows, err := s.db.Query(ctx, "SELECT account_id, subject, from_addr, date FROM messages WHERE id = ?", msgID)
+		if err != nil {
+			return prepared{}, err
+		}
+		if len(rows.Values) == 0 {
+			return prepared{}, fmt.Errorf("mail %d %w", citeID, errMailNotFound)
+		}
+		r := rows.Values[0]
+		if acc := store.Int(r[0]); acc != folderAcc {
+			return prepared{}, fmt.Errorf("mail %d is of another account than folder %q", citeID, folderName)
+		}
+		items = append(items, batchItem{
+			ID: citeID, MsgID: msgID, AccountID: store.Int(r[0]),
+			Subject: store.Str(r[1]), From: store.Str(r[2]), Date: store.Int(r[3]),
+		})
+	}
+	ba := batchArgs{Action: "move_to_folder", IDs: in.IDs, Items: items, SelectedIDs: in.IDs,
+		FolderID: in.FolderID, FolderName: folderName}
+	b, err := json.Marshal(ba)
+	if err != nil {
+		return prepared{}, err
+	}
+	return prepared{
+		Args:       b,
+		Summary:    fmt.Sprintf("Move %d messages to %s", len(items), folderName),
+		TargetKind: "messages",
+	}, nil
 }
 
 type unsubArgs struct {
@@ -1248,6 +1393,113 @@ func (s *Service) applyOpenLink(_ context.Context, a Approval) ([]sqlite.Stateme
 		return nil, nil, nil, err
 	}
 	return nil, map[string]any{"opened": true, "url": u.String()}, nil, nil
+}
+
+// prepareCreateFolder validates the name and account before approval.
+func (s *Service) prepareCreateFolder(ctx context.Context, _ Conversation, raw json.RawMessage) (prepared, error) {
+	var in struct {
+		AccountID int64  `json:"account_id"`
+		Name      string `json:"name"`
+	}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return prepared{}, err
+	}
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		return prepared{}, errors.New("folder name cannot be empty")
+	}
+	if strings.EqualFold(name, "inbox") {
+		return prepared{}, errors.New("INBOX is the server's, it cannot be created")
+	}
+	rows, err := s.db.Query(ctx, "SELECT email FROM accounts WHERE id = ?", in.AccountID)
+	if err != nil {
+		return prepared{}, err
+	}
+	if len(rows.Values) == 0 {
+		return prepared{}, fmt.Errorf("account %d not found", in.AccountID)
+	}
+	email := store.Str(rows.Values[0][0])
+	b, err := json.Marshal(map[string]any{"account_id": in.AccountID, "name": name})
+	if err != nil {
+		return prepared{}, err
+	}
+	return prepared{
+		Args:       b,
+		Summary:    fmt.Sprintf("Create folder %q on %s", name, email),
+		TargetKind: "folder",
+	}, nil
+}
+
+// applyCreateFolder creates the folder on the server and mirrors it locally.
+func (s *Service) applyCreateFolder(ctx context.Context, a Approval) ([]sqlite.Statement, any, any, error) {
+	var in struct {
+		AccountID int64  `json:"account_id"`
+		Name      string `json:"name"`
+	}
+	if err := json.Unmarshal(a.Args, &in); err != nil {
+		return nil, nil, nil, err
+	}
+	id, err := s.CreateFolder(ctx, in.AccountID, in.Name)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return nil, map[string]any{"created": true, "folder_id": id, "name": in.Name}, nil, nil
+}
+
+// prepareDeleteFolder looks the folder up and refuses a non-empty one before approval.
+func (s *Service) prepareDeleteFolder(ctx context.Context, _ Conversation, raw json.RawMessage) (prepared, error) {
+	var in struct {
+		FolderID int64 `json:"folder_id"`
+	}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return prepared{}, err
+	}
+	rows, err := s.db.Query(ctx, `SELECT f.name, a.email, f.role, f.role_override,
+		(SELECT count(*) FROM messages m WHERE m.folder_id = f.id) FROM folders f JOIN accounts a ON a.id = f.account_id
+		WHERE f.id = ?`, in.FolderID)
+	if err != nil {
+		return prepared{}, err
+	}
+	if len(rows.Values) == 0 {
+		return prepared{}, fmt.Errorf("folder %d not found", in.FolderID)
+	}
+	name, email := store.Str(rows.Values[0][0]), store.Str(rows.Values[0][1])
+	if store.Str(rows.Values[0][2]) != "" || store.Str(rows.Values[0][3]) != "" || strings.EqualFold(name, "inbox") {
+		return prepared{}, fmt.Errorf("folder %q holds a role (trash, junk, sent, drafts or archive) and cannot be deleted", name)
+	}
+	if n := store.Int(rows.Values[0][4]); n > 0 {
+		return prepared{}, fmt.Errorf("folder %q still holds %d messages: move them out first", name, n)
+	}
+	b, err := json.Marshal(map[string]any{"folder_id": in.FolderID})
+	if err != nil {
+		return prepared{}, err
+	}
+	return prepared{
+		Args:       b,
+		Summary:    fmt.Sprintf("Delete empty folder %q on %s", name, email),
+		TargetKind: "folder",
+	}, nil
+}
+
+// applyDeleteFolder deletes the folder on the server and drops its row.
+func (s *Service) applyDeleteFolder(ctx context.Context, a Approval) ([]sqlite.Statement, any, any, error) {
+	var in struct {
+		FolderID int64 `json:"folder_id"`
+	}
+	if err := json.Unmarshal(a.Args, &in); err != nil {
+		return nil, nil, nil, err
+	}
+	rows, err := s.db.Query(ctx, "SELECT account_id FROM folders WHERE id = ?", in.FolderID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if len(rows.Values) == 0 {
+		return nil, nil, nil, fmt.Errorf("folder %d not found", in.FolderID)
+	}
+	if err := s.DeleteFolder(ctx, store.Int(rows.Values[0][0]), in.FolderID); err != nil {
+		return nil, nil, nil, err
+	}
+	return nil, map[string]any{"deleted": true, "folder_id": in.FolderID}, nil, nil
 }
 
 type replyForwardArgs struct {

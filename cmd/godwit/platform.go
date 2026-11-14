@@ -17,7 +17,6 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/plugins/updater"
 	"github.com/egoist/mygo/ui"
 	"github.com/godwit-email/godwit/app"
 	"github.com/godwit-email/godwit/assets"
@@ -253,28 +252,18 @@ func (p *platform) NewBirdView() (ui.NativeWebView, func(), error) {
 }
 
 func (p *platform) CheckForUpdates() {
-	if !packaged() {
-		updater.CheckForUpdates() // a dev build says why it cannot
-		return
-	}
-	// The Store updates the MSIX: its page shows and installs a newer version.
-	if err := p.OpenURL("ms-windows-store://pdp/?ProductId=" + storeProduct); err != nil {
-		log.Printf("open the Store: %v", err)
-	}
+	// Var-Long has no update channel: a fork must not be replaced by official
+	// releases. About's check simply reports that.
+	log.Printf("Var-Long: no update channel (version %s)", app.Version)
 }
+
 func (p *platform) LatestVersion(ctx context.Context) (string, error) {
-	if packaged() {
-		return storeLatest(ctx, p.svc.Proxy)
-	}
-	u, err := mygo.Updater.Check(ctx)
-	if err != nil || u == nil {
-		return "", err
-	}
-	return u.Version, nil
+	// Var-Long: no updates; About shows none.
+	return "", nil
 }
 
 func (p *platform) UpdatesInstallThemselves() bool {
-	return !packaged() && updater.AutomaticDownloads() // the Store's package: the Store's page installs it
+	return false // Var-Long: no updater plugin
 }
 
 // bodyView is the web view of the reader page page, while it is open as

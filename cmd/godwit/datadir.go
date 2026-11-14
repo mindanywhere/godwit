@@ -9,15 +9,16 @@ import (
 )
 
 // productionDataDir is Godwit's data directory: the system's per-user config
-// directory joined with "Godwit", except on Windows, where it is .godwit in the
-// home directory: an MSIX redirects what it creates under %APPDATA% into its
-// private store, where the CLI and the Local API socket cannot reach it.
+// directory joined with "Godwit", except on Windows, where it is .godwit-var-long
+// in the home directory: an MSIX redirects what it creates under %APPDATA% into
+// its private store, where the CLI and the Local API socket cannot reach it.
+// Var-Long keeps its own directory, apart from any official Godwit install.
 // It needs neither a running App nor a display.
 func productionDataDir() (string, error) {
-	mygo.App.SetName("Godwit")
+	mygo.App.SetName("Godwit Var-Long")
 	if runtime.GOOS == "windows" {
 		home, err := os.UserHomeDir()
-		return filepath.Join(home, ".godwit"), err
+		return filepath.Join(home, ".godwit-var-long"), err
 	}
 	return mygo.App.Path(mygo.PathUserData)
 }

@@ -15,7 +15,6 @@ import (
 
 	"github.com/egoist/mygo"
 	mygoi18n "github.com/egoist/mygo/i18n"
-	"github.com/egoist/mygo/plugins/updater"
 	"github.com/egoist/mygo/ui"
 	"github.com/godwit-email/godwit/app"
 	"github.com/godwit-email/godwit/core"
@@ -66,10 +65,9 @@ func gui(ctx context.Context, dataDir string) int {
 	log.SetOutput(io.MultiWriter(os.Stderr, app.RecentLog, lw)) // and slog, while its default is unset; an error report carries the recent lines
 	core.SetRawTraceWriter(lw) // protocol traces, redacted only of credentials, readable in the file
 	defer core.SetRawTraceWriter(nil)
-	mygo.App.SetName("Godwit")
-	if !packaged() { // the Microsoft Store updates the MSIX
-		mygo.Use(updater.Plugin) // checks GitHub releases daily; a no-op in dev builds
-	}
+	mygo.App.SetName("Godwit Var-Long")
+	// Var-Long: the official updater stays off — a release of ours must not be
+	// replaced by dl.godwit.email's builds. `updater` is therefore never used.
 	if singleInstance(dataDir) && !mygo.App.RequestSingleInstanceLock() {
 		return 0 // the first Godwit shows its window
 	}
@@ -206,7 +204,6 @@ func gui(ctx context.Context, dataDir string) int {
 		OnImagesFailed: func(k any, m int64, n int) {
 			onBody(k, m, func(a *app.App, v ui.NativeWebView) { a.BodyImagesFailed(v, m, n) })
 		},
-		OnDiag: func(s string) { log.Printf("DIAG page: %s", s) }, // TODO drop
 	})
 	mygo.Bind(webui.NewReaderPage(reader))
 	// The image proxy: remote images of a body load from godwit-img: URLs.
@@ -328,11 +325,9 @@ func gui(ctx context.Context, dataDir string) int {
 				{Role: mygo.RoleUnhide},
 				mygo.Separator(),
 				{Role: mygo.RoleQuit},
-			}
-			if !packaged() { // the Store updates the MSIX
-				appMenu = slices.Insert(appMenu, 3, updater.MenuItem())
-			}
-			mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
+				}
+				// Var-Long: no updater menu item either.
+				mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
 				{Label: "Godwit", Submenu: appMenu}, // the first menu is the app's, named by the bundle
 				{Label: i18n.T("shell.nav.mail"), Submenu: mailMenu},
 				{Role: mygo.RoleEditMenu},

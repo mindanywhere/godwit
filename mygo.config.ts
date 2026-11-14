@@ -9,9 +9,9 @@ if (Boolean(provisioningProfile) !== Boolean(entitlements)) {
 }
 
 export default {
-  name: "Godwit",
+  name: "Godwit Var-Long",
   identifier: "email.godwit.app",
-  version: "1.29.0", // x-release-please-version
+  version: "alpha.1.0.0",
   copyright: "© 2026 The Godwit Authors",
   icon: "assets/icon.png",
   main: "./cmd/godwit",
@@ -33,16 +33,6 @@ export default {
     notarize: env.NOTARY_KEYCHAIN ? { keychainProfile: "notary", keychain: env.NOTARY_KEYCHAIN } : undefined,
   },
   windows: { signCommand: env.WINDOWS_SIGN_COMMAND },
-  // Installers and updates live in the R2 bucket that dl.godwit.email serves;
-  // installed apps check update-<platform>.json there. `mygo build -upload`
-  // puts them in with the R2 token in AWS_ACCESS_KEY_ID and
-  // AWS_SECRET_ACCESS_KEY, the manifests last.
-  updates: {
-    publicKey: "CxE4iKi5zjKGP5eXJEzffin11gMKBzHmLVr5RhAyGqk=",
-    url: "https://dl.godwit.email",
-    s3: {
-      bucket: "godwit-downloads", // Godwit's alone: its files sit at the root, as dl.godwit.email/install.sh
-      endpoint: "https://9c578ed9cad837fb4a2564db7b36b483.r2.cloudflarestorage.com",
-    },
-  },
+  // Var-Long: no `updates` block on purpose — the official updater
+  // (dl.godwit.email) must not replace this fork with official releases.
 };

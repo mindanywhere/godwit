@@ -25,3 +25,4 @@ web/dist/
 /build/
 *.log
 /tools
+/dist*/

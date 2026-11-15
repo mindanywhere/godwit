@@ -41,7 +41,7 @@ var askTools = []string{
 	"move_to_trash", "archive_mail", "mark_as_spam", "mark_as_read", "mark_as_unread",
 	"star_mail", "unstar_mail", "unsubscribe", "get_all_links", "open_link_in_browser",
 	"reply_to_mail", "forward_mail", "delete_draft", "list_folders", "move_to_folder",
-	"create_folder", "delete_folder", proposeRuleTool, listRulesTool, askQuestionTool,
+	"create_folder", "delete_folder", "rename_folder", proposeRuleTool, listRulesTool, askQuestionTool,
 }
 
 const (
@@ -51,6 +51,7 @@ const (
 		`To file mail into a folder, first list_folders, then move_to_folder with the folder's id; say so when the folder does not exist. ` +
 		`If the folder does not exist, propose creating it with create_folder first (subfolders as a path, Work/Invoices), then move the mail. ` +
 		`To delete a folder, propose delete_folder with its id: only an empty folder without a role can go, so move its mail out first. ` +
+		`To rename one, propose rename_folder with its id and new_name (its subfolders move with it; its id, mail and rules stay attached). ` +
 		`Before writing a draft, call get_account_profile for the account it goes from: sign with its name, follow its guidelines; never invent contact details. ` +
 		`Each mail a tool returns has an "id" and a "cite" tag, <mail id="N"/>; get_message, get_thread and classify_mail take that id. ` +
 		`When your answer draws on a mail, put its cite tag right after the claim, for example <mail id="2"/>. ` +
@@ -365,6 +366,11 @@ func (s *Service) registerAskTools() {
 		Description: "Propose deleting one empty mail folder from its account's server, by folder_id (from list_folders). The folder must be empty and hold no role (trash, junk, sent, drafts or archive). The user approves it before the folder is deleted.",
 		Schema:      object(map[string]any{"folder_id": intProp}, "folder_id"),
 	}, Write: true, Exec: &executor{Prepare: s.prepareDeleteFolder, Apply: s.applyDeleteFolder}})
+	s.mustRegister(toolDesc{Spec: ai.ToolSpec{
+		Name:        "rename_folder",
+		Description: "Propose renaming one mail folder on its account's server, by folder_id (from list_folders) and new_name. Role folders (trash, junk, sent, drafts or archive), INBOX and local folders cannot be renamed. The user approves it before the folder is renamed. Its subfolders move with it, and its id, mail and rules stay attached.",
+		Schema:      object(map[string]any{"folder_id": intProp, "new_name": stringProp}, "folder_id", "new_name"),
+	}, Write: true, Exec: &executor{Prepare: s.prepareRenameFolder, Apply: s.applyRenameFolder}})
 	s.registerRuleTool()
 	s.registerListRulesTool()
 }
@@ -1500,6 +1506,77 @@ func (s *Service) applyDeleteFolder(ctx context.Context, a Approval) ([]sqlite.S
 		return nil, nil, nil, err
 	}
 	return nil, map[string]any{"deleted": true, "folder_id": in.FolderID}, nil, nil
+}
+
+// prepareRenameFolder looks the folder up and refuses an impossible rename before approval.
+func (s *Service) prepareRenameFolder(ctx context.Context, _ Conversation, raw json.RawMessage) (prepared, error) {
+	var in struct {
+		FolderID int64  `json:"folder_id"`
+		NewName  string `json:"new_name"`
+	}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return prepared{}, err
+	}
+	newName := strings.TrimSpace(in.NewName)
+	if newName == "" {
+		return prepared{}, errors.New("folder name cannot be empty")
+	}
+	if strings.EqualFold(newName, "inbox") {
+		return prepared{}, errors.New("INBOX is the server's, a folder cannot take its name")
+	}
+	rows, err := s.db.Query(ctx, `SELECT f.name, a.email, f.role, f.role_override, f.local,
+		(SELECT count(*) FROM folders x WHERE x.account_id = f.account_id AND x.name = ?) FROM folders f
+		JOIN accounts a ON a.id = f.account_id WHERE f.id = ?`, newName, in.FolderID)
+	if err != nil {
+		return prepared{}, err
+	}
+	if len(rows.Values) == 0 {
+		return prepared{}, fmt.Errorf("folder %d not found", in.FolderID)
+	}
+	name, email := store.Str(rows.Values[0][0]), store.Str(rows.Values[0][1])
+	if store.Str(rows.Values[0][2]) != "" || store.Str(rows.Values[0][3]) != "" || strings.EqualFold(name, "inbox") {
+		return prepared{}, fmt.Errorf("folder %q holds a role (trash, junk, sent, drafts or archive) and cannot be renamed", name)
+	}
+	if store.Int(rows.Values[0][4]) != 0 {
+		return prepared{}, fmt.Errorf("folder %q is a local archive folder, not on the server", name)
+	}
+	if name == newName {
+		return prepared{}, fmt.Errorf("folder %q is already called that", name)
+	}
+	if store.Int(rows.Values[0][5]) > 0 {
+		return prepared{}, fmt.Errorf("folder %q already exists", newName)
+	}
+	b, err := json.Marshal(map[string]any{"folder_id": in.FolderID, "new_name": newName})
+	if err != nil {
+		return prepared{}, err
+	}
+	return prepared{
+		Args:       b,
+		Summary:    fmt.Sprintf("Rename folder %q to %q on %s", name, newName, email),
+		TargetKind: "folder",
+	}, nil
+}
+
+// applyRenameFolder renames the folder on the server and mirrors the rows.
+func (s *Service) applyRenameFolder(ctx context.Context, a Approval) ([]sqlite.Statement, any, any, error) {
+	var in struct {
+		FolderID int64  `json:"folder_id"`
+		NewName  string `json:"new_name"`
+	}
+	if err := json.Unmarshal(a.Args, &in); err != nil {
+		return nil, nil, nil, err
+	}
+	rows, err := s.db.Query(ctx, "SELECT account_id FROM folders WHERE id = ?", in.FolderID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if len(rows.Values) == 0 {
+		return nil, nil, nil, fmt.Errorf("folder %d not found", in.FolderID)
+	}
+	if err := s.RenameFolder(ctx, store.Int(rows.Values[0][0]), in.FolderID, in.NewName); err != nil {
+		return nil, nil, nil, err
+	}
+	return nil, map[string]any{"renamed": true, "folder_id": in.FolderID, "name": in.NewName}, nil, nil
 }
 
 type replyForwardArgs struct {

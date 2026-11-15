@@ -1419,6 +1419,7 @@
   "wit_action_move_to_folder": "移動到資料夾",
   "wit_tool_create_folder": "在伺服器上建立郵件資料夾",
   "wit_tool_delete_folder": "從伺服器刪除空的郵件資料夾",
+  "wit_tool_rename_folder": "在伺服器上重新命名郵件資料夾",
   "wit_action_archive_mail": "封存",
   "wit_action_mark_as_spam": "垃圾郵件",
   "wit_action_mark_as_read": "標為已讀",
@@ -1833,6 +1834,16 @@
   "settings_rules_action_junk": "移到垃圾郵件",
   "settings_rules_action_trash": "移到垃圾桶",
   "settings_rules_action_stop": "不再執行後面的規則",
+  "settings_rules_action_move_to_folder": "移動到資料夾",
+  "settings_rules_action_move_to_folder_summary": "移動到資料夾「{arg1}」",
+  "@settings_rules_action_move_to_folder_summary": {
+    "placeholders": {
+      "arg1": {
+        "type": "String"
+      }
+    }
+  },
+  "settings_rules_action_move_to_folder_note": "郵件移入規則所屬帳戶的指定資料夾。之後重新命名該資料夾，規則仍然有效。",
   "settings_rules_action_unlabel_summary": "移除標籤「{arg1}」",
   "settings_rules_action_n": "動作 {arg1, number, ::group-off}",
   "settings_rules_action_add": "新增動作",

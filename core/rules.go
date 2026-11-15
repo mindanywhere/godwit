@@ -70,6 +70,10 @@ const (
 	ActionJunk    = "junk"
 	ActionTrash   = "trash"
 	ActionStop    = "stop" // later rules do not run on the message
+	// ActionMoveToFolder moves the message into a specific folder by id
+	// (RuleAction.FolderID), not by role; the rule must be kept to the
+	// folder's account.
+	ActionMoveToFolder = "move_to_folder"
 	// ActionForward forwards the message to RuleAction.To once the user
 	// confirmed it (Rule.Confirmed); egress, so new mail only (newMailTriggers).
 	ActionForward = "forward"
@@ -174,6 +178,7 @@ type RuleAction struct {
 	Dir       string `json:"dir,omitempty"`
 	Subfolder bool   `json:"subfolder,omitempty"`
 	Naming    string `json:"naming,omitempty"`
+	FolderID  int64  `json:"folder_id,omitempty"` // ActionMoveToFolder's folder
 }
 
 // Rule is a stored rule, in the order rules run. Background keeps Godwit
@@ -268,6 +273,17 @@ func (s *Service) validRule(ctx context.Context, d RuleDoc) error {
 				return invalidRule("forward to %q", a.To)
 			}
 		case ActionRead, ActionStar, ActionArchive, ActionJunk, ActionTrash, ActionStop:
+		case ActionMoveToFolder:
+			if d.Account == 0 {
+				return invalidRule("a move_to_folder action needs the rule's account set")
+			}
+			rows, err := s.db.Query(ctx, "SELECT account_id, local FROM folders WHERE id = ?", a.FolderID)
+			if err != nil {
+				return err
+			}
+			if len(rows.Values) == 0 || store.Int(rows.Values[0][0]) != d.Account || store.Int(rows.Values[0][1]) != 0 {
+				return invalidRule("move_to_folder: folder %d is not a server folder of account %d", a.FolderID, d.Account)
+			}
 		case ActionPDF, ActionEML, ActionAttachments, ActionKeyPoints:
 			if err := validFileAction(d.Actions, a); err != nil {
 				return err
@@ -1096,6 +1112,16 @@ func (s *Service) ruleAction(ctx context.Context, a RuleAction, acc int64, t tar
 		}
 		_, stmts := moveWrites(acc, []target{t}, to)
 		return actionWrites{prior: rulePrior{From: t.folder, To: to}, writes: stmts}, "", nil
+	case ActionMoveToFolder:
+		rows, err := s.db.Query(ctx, "SELECT account_id FROM folders WHERE id = ?", a.FolderID)
+		if err != nil {
+			return actionWrites{}, "", err
+		}
+		if len(rows.Values) == 0 || store.Int(rows.Values[0][0]) != acc {
+			return actionWrites{}, RuleFailNoFolder, nil // deleted or another account's since the rule was saved
+		}
+		_, stmts := moveWrites(acc, []target{t}, a.FolderID)
+		return actionWrites{prior: rulePrior{From: t.folder, To: a.FolderID}, writes: stmts}, "", nil
 	case ActionStop:
 		return actionWrites{}, "", nil
 	}
@@ -1169,7 +1195,7 @@ func (s *Service) RuleHits(ctx context.Context, ruleID int64) ([]RuleHit, error)
 
 // ruleUndoable are the actions an undo puts back: the local ones. A forward
 // has gone, files written and drafts made stay, and a stop changed nothing.
-var ruleUndoable = []string{ActionLabel, ActionUnlabel, ActionRead, ActionStar, ActionArchive, ActionJunk, ActionTrash}
+var ruleUndoable = []string{ActionLabel, ActionUnlabel, ActionRead, ActionStar, ActionArchive, ActionJunk, ActionTrash, ActionMoveToFolder}
 
 // RuleUndoable reports whether UndoRuleRun puts back an action of kind, for
 // the hit history's 撤销, which shows only for a run with one done.

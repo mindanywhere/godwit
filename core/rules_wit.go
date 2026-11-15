@@ -15,6 +15,7 @@ import (
 	"github.com/godwit-email/godwit/core/ai"
 	"github.com/godwit-email/godwit/core/events"
 	"github.com/godwit-email/godwit/core/gateway"
+	"github.com/godwit-email/godwit/core/store"
 	"github.com/godwit-email/godwit/core/mail"
 )
 
@@ -71,6 +72,7 @@ func (s *Service) registerRuleTool() {
 			"conditions (match all or any; none matches all mail): field from, to, subject or body with op contains, not_contains or is; " +
 			"attachments is yes or no; label (a slug) or folder (inbox, archive, junk or trash) with op is or not_contains; age with op older_than (value: whole days, from 1). " +
 			"actions: label or unlabel (label: a slug), read, star, archive, junk, trash, stop (later rules skip the mail), forward (to: one address), " +
+			"move_to_folder (moves into folder_id from list_folders; the rule's account must then be that folder's account), " +
 			"pdf (saves the mail as a PDF), eml (saves the original .eml), attachments (saves its attachments), " +
 			"draft_reply (Wit drafts a reply; never sent), key_points (Wit writes the mail's key points as Markdown). " +
 			"pdf, eml, attachments and key_points write into dir, an absolute folder path, and only create files, never replace one; " +
@@ -90,7 +92,7 @@ func (s *Service) registerRuleTool() {
 			}, "field", "op", "value")},
 			"actions": map[string]any{"type": "array", "minItems": 1, "maxItems": MaxRuleActions, "items": object(map[string]any{
 				"kind": stringProp, "label": stringProp, "to": stringProp, "dir": stringProp,
-				"subfolder": map[string]any{"type": "boolean"}, "naming": stringProp,
+				"subfolder": map[string]any{"type": "boolean"}, "naming": stringProp, "folder_id": intProp,
 			}, "kind")},
 			"background": map[string]any{"type": "boolean"},
 		}, "name", "trigger", "match", "actions")},
@@ -126,6 +128,16 @@ func (s *Service) listRules(ctx context.Context, _ json.RawMessage) (any, error)
 	for _, l := range ls {
 		labels[l.Slug] = l.Name
 	}
+	folders := map[int64]string{}
+	for _, r := range rs {
+		for _, a := range r.Doc.Actions {
+			if a.Kind == ActionMoveToFolder && a.FolderID != 0 && folders[a.FolderID] == "" {
+				if name, err := s.folderName(ctx, a.FolderID); err == nil {
+					folders[a.FolderID] = name
+				}
+			}
+		}
+	}
 	type listed struct {
 		ID          int64   `json:"id"`
 		Enabled     bool    `json:"enabled"`
@@ -143,7 +155,7 @@ func (s *Service) listRules(ctx context.Context, _ json.RawMessage) (any, error)
 				l.AccountName = accountLabel(acc)
 			}
 		}
-		l.Does = ruleDoes(r.Doc, labels, l.AccountName)
+		l.Does = ruleDoes(r.Doc, labels, l.AccountName, folders)
 		out = append(out, l)
 	}
 	return map[string]any{"rules": out, "labels": labels}, nil
@@ -151,8 +163,9 @@ func (s *Service) listRules(ctx context.Context, _ json.RawMessage) (any, error)
 
 // ruleDoes says what rule d does, in English the model puts in the user's
 // language: "When new mail arrives, if the subject contains "invoice" and it
-// has attachments: label it 账单, then archive it." labels names the slugs.
-func ruleDoes(d RuleDoc, labels map[string]string, account string) string {
+// has attachments: label it 账单, then archive it." labels names the slugs,
+// folders the folders a move_to_folder moves into.
+func ruleDoes(d RuleDoc, labels map[string]string, account string, folders map[int64]string) string {
 	label := func(slug string) string { return cmp.Or(labels[slug], slug) }
 	var when string
 	switch d.Trigger {
@@ -217,6 +230,13 @@ func ruleDoes(d RuleDoc, labels map[string]string, account string) string {
 				ActionTrash: "move it to Trash", ActionStop: "skip the rules below it",
 				ActionDraftReply: "have Wit draft a reply (never sent)", ActionKeyPoints: "have Wit write its key points",
 			}[a.Kind], a.Kind)
+			if a.Kind == ActionMoveToFolder {
+				if name := folders[a.FolderID]; name != "" {
+					acts[i] = "move it to the folder " + name
+				} else {
+					acts[i] = fmt.Sprintf("move it to folder %d", a.FolderID)
+				}
+			}
 		}
 		if a.Kind == ActionKeyPoints && a.Dir != "" {
 			acts[i] += " into the folder " + a.Dir
@@ -231,6 +251,16 @@ func ruleDoes(d RuleDoc, labels map[string]string, account string) string {
 	}
 	return when + ", if " + strings.Join(conds, join) + ": " + strings.Join(acts, ", then ") + "."
 }
+
+// folderName is a folder's name, "" when it is gone.
+func (s *Service) folderName(ctx context.Context, id int64) (string, error) {
+	rows, err := s.db.Query(ctx, "SELECT name FROM folders WHERE id = ?", id)
+	if err != nil || len(rows.Values) == 0 {
+		return "", err
+	}
+	return store.Str(rows.Values[0][0]), nil
+}
+
 
 // folderWords names a folder condition's value: a role, or a folder by id.
 // shortcut: a folder by id is not named; name it if rules come to use them.

@@ -144,7 +144,8 @@ func (v *rulesView) ready() bool {
 	return len(d.Actions) > 0 &&
 		!slices.ContainsFunc(d.Actions, func(ac core.RuleAction) bool {
 			return (ac.Kind == core.ActionLabel || ac.Kind == core.ActionUnlabel) && ac.Label == "" ||
-				ac.Kind == core.ActionForward && strings.TrimSpace(ac.To) == ""
+				ac.Kind == core.ActionForward && strings.TrimSpace(ac.To) == "" ||
+				ac.Kind == core.ActionMoveToFolder && ac.FolderID == 0
 		}) && (d.Trigger != core.TriggerLabel || d.TriggerArg != "") &&
 		!slices.ContainsFunc(d.Conditions, func(cd core.RuleCondition) bool { return strings.TrimSpace(cd.Value) == "" }) && fileReady(d) &&
 		(v.a.settings.RuleAI || !usesAI(*d))
@@ -287,6 +288,16 @@ func (v *rulesView) whenCard(c *ui.Context, labels []kit.Option[string]) {
 				accts = append(accts, kit.Option[int64]{Value: acc.ID, Label: accountName(acc)})
 			}
 			triggerSelect(c, i18n.T("settings.rules.account"), &d.Account, accts)
+			if wasAcc := v.foldersAcc; d.Account != wasAcc { // the move_to_folder picker reads these
+				v.readEditFolders(d.Account)
+				if d.Account != wasAcc && len(v.editFolders) == 0 {
+					for i := range d.Actions {
+						if d.Actions[i].Kind == core.ActionMoveToFolder {
+							d.Actions[i].FolderID = 0
+						}
+					}
+				}
+			}
 		})
 		kit.Text(c, i18n.T("settings.rules.trigger."+d.Trigger+".help"), t.Text.Sm).TextColor(t.Muted)
 	})
@@ -431,6 +442,17 @@ func (v *rulesView) actionCard(c *ui.Context, i int, labels []kit.Option[string]
 			} else {
 				ac.To = ""
 			}
+			if ac.Kind == core.ActionMoveToFolder {
+				folders := make([]kit.Option[int64], 0, len(v.editFolders))
+				for _, f := range v.editFolders {
+					if !f.Local {
+						folders = append(folders, kit.Option[int64]{Value: f.ID, Label: f.Name})
+					}
+				}
+				ruleSelect(c, i18n.T("settings.rules.folder"), &ac.FolderID, folders, 0)
+			} else {
+				ac.FolderID = 0
+			}
 			if fileAction(ac.Kind) {
 				fileKindChanged(d, i)
 				v.fileDir(c, d, i)
@@ -451,6 +473,8 @@ func (v *rulesView) actionCard(c *ui.Context, i int, labels []kit.Option[string]
 			kit.Text(c, i18n.T("settings.rules.ai.note"), t.Text.Sm).TextColor(t.Muted)
 		case fileAction(ac.Kind):
 			kit.Text(c, i18n.T("settings.rules.files.note"), t.Text.Sm).TextColor(t.Muted)
+		case ac.Kind == core.ActionMoveToFolder:
+			kit.Text(c, i18n.T("settings.rules.action.move_to_folder.note"), t.Text.Sm).TextColor(t.Muted)
 		}
 		if fileAction(ac.Kind) {
 			v.fileOptions(c, d, i)

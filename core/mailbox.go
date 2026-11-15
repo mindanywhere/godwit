@@ -129,6 +129,73 @@ func (s *Service) DeleteFolder(ctx context.Context, accountID, folderID int64) e
 	return nil
 }
 
+// RenameFolder renames a mail folder on the account's IMAP server (RENAME) and
+// updates the mirrored rows. The row keeps its id, role and messages, so moves
+// queued for it and rules that act on it keep working; its subfolders move with
+// it, as IMAP renames a hierarchy. Roles and INBOX stay fixed: the server's
+// special folders are named by detection, not by choice. The worker wakes so
+// the UI and the next sync's LIST follow at once.
+func (s *Service) RenameFolder(ctx context.Context, accountID, folderID int64, newName string) error {
+	newName = strings.TrimSpace(newName)
+	if newName == "" {
+		return errors.New("folder name cannot be empty")
+	}
+	if strings.EqualFold(newName, "inbox") {
+		return errors.New("INBOX is the server's, a folder cannot take its name")
+	}
+	s.editMu.Lock()
+	defer s.editMu.Unlock()
+	rows, err := s.db.Query(ctx, "SELECT name, delim, local, role, role_override FROM folders WHERE id = ? AND account_id = ?", folderID, accountID)
+	if err != nil {
+		return err
+	}
+	if len(rows.Values) == 0 {
+		return fmt.Errorf("folder %d not found in account %d", folderID, accountID)
+	}
+	name, delim := store.Str(rows.Values[0][0]), store.Str(rows.Values[0][1])
+	if store.Int(rows.Values[0][2]) != 0 {
+		return fmt.Errorf("folder %q is a local archive folder, not on the server", name)
+	}
+	if store.Str(rows.Values[0][3]) != "" || store.Str(rows.Values[0][4]) != "" || strings.EqualFold(name, "inbox") {
+		return fmt.Errorf("folder %q holds a role (trash, junk, sent, drafts or archive) and cannot be renamed", name)
+	}
+	if name == newName {
+		return nil // nothing to do, and no server round-trip
+	}
+	rows, err = s.db.Query(ctx, "SELECT id FROM folders WHERE account_id = ? AND name = ?", accountID, newName)
+	if err != nil {
+		return err
+	}
+	if len(rows.Values) > 0 {
+		return fmt.Errorf("folder %q already exists", newName)
+	}
+	// The children first, in Go: LIKE would need escaping for names with % or _.
+	prefix := name + delim
+	rows, err = s.db.Query(ctx, "SELECT id, name FROM folders WHERE account_id = ? AND substr(name, 1, ?) = ?",
+		accountID, len(prefix), prefix)
+	if err != nil {
+		return err
+	}
+	c, release, _, err := s.dialAccount(ctx, accountID, nil)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := c.Rename(name, newName, nil).Wait(); err != nil {
+		return err
+	}
+	stmts := []sqlite.Statement{{SQL: "UPDATE folders SET name = ? WHERE id = ?", Args: []any{newName, folderID}}}
+	for _, r := range rows.Values {
+		child := newName + strings.TrimPrefix(store.Str(r[1]), prefix)
+		stmts = append(stmts, sqlite.Statement{SQL: "UPDATE folders SET name = ? WHERE id = ?", Args: []any{child, store.Int(r[0])}})
+	}
+	if _, err := s.db.Transaction(ctx, stmts); err != nil {
+		return err
+	}
+	s.wakeWorker(accountID)
+	return nil
+}
+
 // Purge is an account's junk or trash purge. Days 0 is never. Blocked is set
 // while the server lacks UIDPLUS, so the purge is skipped.
 type Purge struct {

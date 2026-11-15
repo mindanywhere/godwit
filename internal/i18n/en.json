@@ -2634,6 +2634,7 @@
   "wit_tool_list_folders": "list the accounts' mail folders",
   "wit_tool_create_folder": "create a mail folder on an account's server",
   "wit_tool_delete_folder": "delete an empty mail folder from an account's server",
+  "wit_tool_rename_folder": "rename a mail folder on an account's server",
   "wit_action_archive_mail": "Archive",
   "wit_action_mark_as_spam": "Spam",
   "wit_action_mark_as_read": "Mark read",
@@ -3504,6 +3505,16 @@
   "settings_rules_action_junk": "Move to Junk",
   "settings_rules_action_trash": "Move to Trash",
   "settings_rules_action_stop": "Stop processing later rules",
+  "settings_rules_action_move_to_folder": "Move to folder",
+  "settings_rules_action_move_to_folder_summary": "Move to folder “{arg1}”",
+  "@settings_rules_action_move_to_folder_summary": {
+    "placeholders": {
+      "arg1": {
+        "type": "String"
+      }
+    }
+  },
+  "settings_rules_action_move_to_folder_note": "The mail moves into the chosen folder, on the rule's account. Renaming the folder later keeps the rule working.",
   "settings_rules_action_unlabel_summary": "Remove label “{arg1}”",
   "@settings_rules_action_unlabel_summary": {
     "placeholders": {

@@ -3,6 +3,7 @@ package app
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -39,6 +40,9 @@ type rulesView struct {
 	edit    core.Rule // the rule in the editor; ID 0 a new one
 	any     int       // the editor's match: 0 all, 1 any
 	menu    bool      // the add-action menu is open
+
+	foldersAcc    int64         // editFolders' account, 0 none loaded
+	editFolders   []core.Folder // that account's folders, for a move_to_folder action
 
 	// The confirmation of forward recipients not confirmed yet, before saving.
 	confirming  bool
@@ -85,7 +89,7 @@ type ruleActionGroup struct {
 // to ruleActionIcons.
 var ruleActionGroups = []ruleActionGroup{
 	{"organize", []string{core.ActionLabel, core.ActionUnlabel, core.ActionRead, core.ActionStar,
-		core.ActionArchive, core.ActionJunk, core.ActionTrash, core.ActionStop}},
+		core.ActionArchive, core.ActionJunk, core.ActionTrash, core.ActionMoveToFolder, core.ActionStop}},
 	{"forward", []string{core.ActionForward}},
 	{"files", []string{core.ActionPDF, core.ActionEML, core.ActionAttachments}},
 	{"wit", core.RuleAIActions},
@@ -95,7 +99,7 @@ var ruleActionGroups = []ruleActionGroup{
 var ruleActionIcons = map[string]string{
 	core.ActionLabel: "tag", core.ActionUnlabel: "tag", core.ActionRead: "mail-open", core.ActionStar: "star",
 	core.ActionArchive: "archive", core.ActionJunk: "spam", core.ActionTrash: "trash-2", core.ActionStop: "circle-x",
-	core.ActionForward: "forward", core.ActionPDF: "file-text", core.ActionEML: "mail", core.ActionAttachments: "paperclip",
+	core.ActionMoveToFolder: "folder", core.ActionForward: "forward", core.ActionPDF: "file-text", core.ActionEML: "mail", core.ActionAttachments: "paperclip",
 	core.ActionDraftReply: "quill-pen", core.ActionKeyPoints: "file-text",
 }
 
@@ -599,10 +603,48 @@ func (v *rulesView) actionText(ac core.RuleAction) string {
 	if ac.Kind == core.ActionForward && ac.To != "" {
 		return i18n.Tf("settings.rules.action.forward.summary", ac.To)
 	}
+	if ac.Kind == core.ActionMoveToFolder && ac.FolderID != 0 {
+		return i18n.Tf("settings.rules.action."+ac.Kind+".summary", v.folderName(ac.FolderID))
+	}
 	if fileAction(ac.Kind) && ac.Dir != "" {
 		return i18n.Tf("settings.rules.action."+ac.Kind+".summary", filepath.Base(ac.Dir))
 	}
 	return i18n.T("settings.rules.action." + ac.Kind)
+}
+
+// folderName is a folder's name by id, its id when it is gone.
+func (v *rulesView) folderName(id int64) string {
+	for _, f := range v.editFolders {
+		if f.ID == id {
+			return f.Name
+		}
+	}
+	return fmt.Sprint(id)
+}
+
+// readEditFolders loads acc's folders for the move_to_folder picker.
+func (v *rulesView) readEditFolders(acc int64) {
+	if v.foldersAcc == acc {
+		return
+	}
+	v.foldersAcc, v.editFolders = acc, nil
+	if acc == 0 {
+		return
+	}
+	a := v.a
+	var fs []core.Folder
+	a.query(func(ctx context.Context) (err error) {
+		fs, err = a.svc.ListFolders(ctx, acc)
+		return err
+	}, func(err error) {
+		if err != nil {
+			a.toastErr(err)
+			return
+		}
+		if v.foldersAcc == acc {
+			v.editFolders = fs
+		}
+	})
 }
 
 // labelName is the label's name for its slug; the slug when it is gone.

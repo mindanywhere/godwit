@@ -339,6 +339,32 @@ func TestReaderWheelMovesScroll(t *testing.T) {
 	}
 }
 
+// 全屏（窗口变大）后翻译让正文变矮：布局仍要跟上高度，MaxY 依然允许
+// 滚动看完正文，滚轮把阅读区滚下去。
+func TestReaderScrollAfterResizeAndTranslation(t *testing.T) {
+	h, accs := mailHarness(t, nil, "alice@example.com")
+	h.resize(1000, 700)
+	m := h.deliverOne(accs[0], coretest.Msg("bob@example.com", accs[0].Email, "Tall", "body"))
+	h.openThread(m.ThreadID)
+	v := h.seeBody(m.ID)
+	r := h.app.mail.reader
+	h.app.BodyHeight(v, m.ID, 630) // the original, taller than the pane
+	h.tt.Advance(2 * theme.MotionBase)
+	if r.scroll.MaxY <= 0 {
+		t.Fatalf("original overflows the pane: MaxY %v", r.scroll.MaxY)
+	}
+	h.resize(1310, 706) // maximize: the pane grows, the body fits again
+	h.app.BodyHeight(v, m.ID, 588) // the translation, shorter than the original
+	h.tt.Advance(2 * theme.MotionBase)
+	if r.scroll.MaxY <= 0 {
+		t.Fatalf("translated body with its header still overflows: MaxY %v", r.scroll.MaxY)
+	}
+	h.app.BodyWheel(v, 100)
+	if r.scroll.Y == 0 {
+		t.Fatal("the wheel did not scroll after the resize and the translation")
+	}
+}
+
 // 加载图片 lets the body's page load the remote images (Reader.Allow);
 // the notice waits until the page's body has them (BodyBuilt), and offers
 // a retry when reading it failed (BodyFailed). Re-expanding asks again for

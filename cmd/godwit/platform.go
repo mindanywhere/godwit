@@ -151,7 +151,15 @@ func (p *platform) ComposeOpen(id int64) bool { return p.windows.IsOpen(id) }
 // loads (loadAfterSetup), so that its first call finds it so; close
 // undoes each and destroys it. UI thread.
 func (p *platform) NewBodyView(message int64) (ui.NativeWebView, func(), error) {
-	v, err := p.win.NewWebView(mygo.WebViewOptions{BackgroundColor: panelBackground()})
+	// The body page renders at 0.9: a WebView hole sized to the page's own
+	// measured height fits it exactly at 100% (dpr = the system's scale),
+	// and maximizing can drift the page's zoom (WebView2 resumes a stored
+	// factor), which re-lays the page out and clips its bottom by Clip().
+	// A tenth smaller keeps the rendered body under the hole at any zoom.
+	v, err := p.win.NewWebView(mygo.WebViewOptions{
+		BackgroundColor: panelBackground(),
+		Page:            mygo.PageOptions{ZoomFactor: 0.9},
+	})
 	if err != nil {
 		return nil, nil, err
 	}

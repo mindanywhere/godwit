@@ -190,6 +190,15 @@ func (a *App) toastErr(err error) {
 // View builds the window: the title bar, then the page's sidebar on the
 // window material beside its content. First run shows only the onboarding page.
 func (a *App) View(c *ui.Context) {
+	// A resize must re-lay the view out at the new size, but a frame whose
+	// size was read before the resize lays it out at the old one: the scroll
+	// panes keep the stale height (MaxY then hides the end of long bodies).
+	// When the size differs from the last build's, ask for one more build;
+	// it settles at the new size and the loop ends.
+	if w, h := c.Size(); w != a.lastW || h != a.lastH {
+		a.lastW, a.lastH = w, h
+		a.post(func() {})
+	}
 	theme.Apply(c, theme.FromSettings(a.settings, c.Theme().Dark))
 	t, th := theme.Of(c), c.Theme()
 	root := t.Window

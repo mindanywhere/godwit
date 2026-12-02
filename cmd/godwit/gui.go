@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -62,6 +64,17 @@ func uiLocale(preference, system string) string {
 func gui(ctx context.Context, dataDir string) int {
 	lw := newLogWriter(dataDir) // <dataDir>/logs/godwit.log, rotated; sync failures and parse-error traces land there
 	defer lw.Close()
+	// Temporary diagnostics: heights also land in their own file, so they
+	// survive the main log's pipeline failing silently.
+	diag, diagErr := os.OpenFile(filepath.Join(dataDir, "logs", "diag.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	diagf := func(s string) {
+		if diagErr == nil {
+			fmt.Fprintln(diag, time.Now().Format("2006/01/02 15:04:05"), s)
+		}
+	}
+	if diagErr == nil {
+		defer diag.Close()
+	}
 	log.SetOutput(io.MultiWriter(os.Stderr, app.RecentLog, lw)) // and slog, while its default is unset; an error report carries the recent lines
 	core.SetRawTraceWriter(lw) // protocol traces, redacted only of credentials, readable in the file
 	defer core.SetRawTraceWriter(nil)
@@ -185,6 +198,7 @@ func gui(ctx context.Context, dataDir string) int {
 			}
 		},
 		OnHeight: func(k any, m int64, px int) {
+			diagf(fmt.Sprintf("DIAG height: msg %d px %d", m, px))
 			onBody(k, m, func(a *app.App, v ui.NativeWebView) { a.BodyHeight(v, m, px) })
 		},
 		OnWheel: func(k any, dy float64) { onBody(k, 0, func(a *app.App, v ui.NativeWebView) { a.BodyWheel(v, dy) }) },
@@ -204,6 +218,7 @@ func gui(ctx context.Context, dataDir string) int {
 		OnImagesFailed: func(k any, m int64, n int) {
 			onBody(k, m, func(a *app.App, v ui.NativeWebView) { a.BodyImagesFailed(v, m, n) })
 		},
+		OnDiag: func(s string) { log.Printf("DIAG page: %s", s); diagf("PAGE " + s) }, // TODO drop with the page's diag timer
 	})
 	mygo.Bind(webui.NewReaderPage(reader))
 	// The image proxy: remote images of a body load from godwit-img: URLs.

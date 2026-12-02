@@ -788,6 +788,7 @@ func (r *reader) view(c *ui.Context) {
 		return
 	}
 	if !r.loaded || len(r.msgs) == 0 {
+		r.p.a.logf("DIAG view: empty build loaded %v msgs %d", r.loaded, len(r.msgs)) // TODO drop
 		return
 	}
 	if c.Shortcut(ui.Cmd, ui.KeyS) {
@@ -799,7 +800,7 @@ func (r *reader) view(c *ui.Context) {
 	// The toolbar and the reply bar float over the messages, which scroll
 	// under them: one sheet, the bars frosted over it.
 	col.Children(func() {
-		r.pane = ui.Scroll(c).Grow(1).TrackScroll(&r.scroll).ScrollbarInsets(r.barTop, 0, r.barBottom).Children(func() {
+		r.pane = ui.Scroll(c).Grow(1).TrackScroll(&r.scroll).KeepScrollbars(true).ScrollbarInsets(r.barTop, 0, r.barBottom).Children(func() {
 			ui.Column(c).FillWidth().Padding(r.barTop+th.Space(5), th.Space(7), r.barBottom+th.Space(5)).Children(func() {
 				ui.Column(c).FillWidth().Gap(th.Space(3.5)).Children(func() {
 					subject := cmp.Or(r.subject, i18n.T("mail.no_subject"))
@@ -826,6 +827,7 @@ func (r *reader) view(c *ui.Context) {
 		}).LayoutBounds()
 		r.barTop = r.measured(c, r.toolbar(c).Absolute().Left(0).Top(0).Right(0), r.barTop)
 		r.barBottom = r.measured(c, r.replyBar(c).Absolute().Left(0).Right(0).Bottom(0), r.barBottom)
+		r.p.a.logf("DIAG view: build msgs %d barTop %.1f barBottom %.1f", len(r.msgs), r.barTop, r.barBottom) // TODO drop
 	})
 }
 
@@ -852,6 +854,10 @@ func (r *reader) measured(c *ui.Context, e ui.Element, was float32) float32 {
 	h := e.LayoutBounds().H
 	if h != was {
 		c.Invalidate()
+		// LayoutBounds 只随重新构建的帧更新，而 Invalidate 可能只重绘：
+		// 宽度突变（如最大化）瞬间测到的旧宽度值会永远卡住，把滚动预留
+		// 区和 MaxY 全带歪。推一次空更新强制重建，测量才能按新宽度收敛。
+		r.p.a.onUI(func() {})
 	}
 	return h
 }
@@ -1415,7 +1421,11 @@ func (r *reader) message(c *ui.Context, m core.MessageSummary) {
 			// a line until the page reports; rounded, so a mail filled edge to edge
 			// with its own color sits as a card; Draw's box is where the web view goes this frame
 			kit.WebView(c, b.view).Height(max(float32(b.height), th.Space(6))).Radius(t.Radius.Xl).Clip().
-				Draw(func(_ *ui.Painter, box ui.Rect) { r.glass(b, box) })
+				Draw(func(_ *ui.Painter, box ui.Rect) {
+					r.p.a.logf("DIAG box: msg %d box %.1f,%+.1f h=%d pane %.1f,%+.1f,%.1f maxy %.1f scrolly %.1f bars %.1f/%.1f", // TODO drop
+						m.ID, box.X, box.Y, b.height, r.pane.X, r.pane.Y, r.pane.H, r.scroll.MaxY, r.scroll.Y, r.barTop, r.barBottom)
+					r.glass(b, box)
+				})
 		}
 		r.column(c).Gap(th.Space(3.5)).Children(func() {
 			if b.cut {
@@ -1628,7 +1638,9 @@ func (a *App) BodyHeight(view ui.NativeWebView, message int64, px int) {
 // BodyWheel is told a vertical wheel delta a body's page did not use: the
 // reader scrolls by it, within its content.
 func (a *App) BodyWheel(view ui.NativeWebView, dy float64) {
-	if !a.mail.reader.current(view) {
+	cur := a.mail.reader.current(view)
+	a.logf("DIAG wheel: dy %.1f current %v y %.1f maxy %.1f", dy, cur, a.mail.reader.scroll.Y, a.mail.reader.scroll.MaxY) // TODO drop
+	if !cur {
 		return
 	}
 	s := &a.mail.reader.scroll

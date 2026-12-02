@@ -11,6 +11,7 @@ import { wheelForwarder } from "./wheel";
 
 const ignore = () => {};
 let nextDocument = 0;
+let wheelSent = 0, wheelRaw = 0, wheelErr = ""; // TODO drop with the diag timer
 
 // Go refuses a taller body (webui maxBodyHeight): the page clamps to it.
 const MAX_HEIGHT = 1 << 20;
@@ -164,10 +165,12 @@ export function Body({ body, theme }: { body: ReaderBody; theme: Theme }) {
   const t = useT(body.locale);
 
   // One forwarder for both windows, so a frame's wheels are summed once.
-  const wheel = useMemo(() => wheelForwarder((dy) => void api.wheel(dy).catch(ignore)), []);
+  const wheel = useMemo(() => wheelForwarder((dy) => { wheelSent++; void api.wheel(dy).catch((e) => { wheelErr = String(e); }); }), []);
   useEffect(() => {
     addEventListener("wheel", wheel, { passive: false });
-    return () => removeEventListener("wheel", wheel);
+    const raw = (e: WheelEvent) => { if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) wheelRaw++; }; // TODO drop
+    addEventListener("wheel", raw);
+    return () => { removeEventListener("wheel", wheel); removeEventListener("wheel", raw); };
   }, [wheel]);
 
   // What the bars cover, for the measured height to keep clear of them.
@@ -278,8 +281,14 @@ function attach(
       MAX_HEIGHT,
       Math.ceil(wrap.getBoundingClientRect().height + extra + glass.current.bottom),
     );
-    if (px === last) return;
-    if (!changed && echo !== 0 && Math.abs(px - last - echo) <= 1) return;
+    if (px === last) {
+      same++;
+      return;
+    }
+    if (!changed && echo !== 0 && Math.abs(px - last - echo) <= 1) {
+      dropped++;
+      return;
+    }
     changed = false;
     echo = px - frame.getBoundingClientRect().height;
     last = px;
@@ -306,19 +315,36 @@ function attach(
     on(img, "load", contentChanged);
     on(img, "error", contentChanged);
   }
+  // Content settles after the first paint: the real font (a CJK one is
+  // taller) swaps in late, and a translation's replacement text lays out
+  // again. Both are genuine growth, not the iframe's own echo; force a
+  // re-measure past the echo suppression, then once more after it settles.
+  doc.fonts?.ready.then(() => {
+    if (live) contentChanged();
+  });
+  for (const delay of [250, 1200]) {
+    const id = window.setTimeout(() => {
+      if (live) contentChanged();
+    }, delay);
+    offs.push(() => window.clearTimeout(id));
+  }
   schedule();
-  // Temporary diagnostics: report the layout facts around the height.
-  let diags = 0;
+  // Temporary diagnostics: report the layout facts around the height, for
+  // as long as the document lives (the fullscreen repro happens later than
+  // a short window covers).
+  let same = 0; // measures that found no change
+  let dropped = 0; // measures the echo suppression ate
   const diagTimer = setInterval(() => {
-    if (++diags > 10) return clearInterval(diagTimer);
     const r = wrap.getBoundingClientRect();
     const lastEl = wrap.lastElementChild;
     const lr = lastEl?.getBoundingClientRect();
     const cs = win.getComputedStyle(doc.body);
     const ws = win.getComputedStyle(wrap);
+    const fr = frame.getBoundingClientRect();
     api.diag(
       JSON.stringify({
         px: last,
+        frame: [Math.round(fr.left), Math.round(fr.top), Math.round(fr.width), Math.round(fr.height)],
         wrap: r.height,
         de_scroll: doc.documentElement.scrollHeight,
         body_scroll: doc.body.scrollHeight,
@@ -329,10 +355,15 @@ function attach(
         vv: win.visualViewport && `${win.visualViewport.height}`,
         fonts: doc.fonts.status,
         glass: glass.current.bottom,
-        zoom: win.outerWidth && win.innerWidth ? win.outerWidth / win.innerWidth : 0,
+        win: [win.innerWidth, win.innerHeight],
+        same,
+        dropped,
+        wr: wheelRaw, ws: wheelSent, werr: wheelErr, // TODO drop
       }),
     );
-  }, 600);
+    same = dropped = 0; wheelRaw = 0; wheelSent = 0; wheelErr = "";
+  }, 1200);
+  offs.push(() => clearInterval(diagTimer));
 
   // Links: data-href only (Go's sanitizer); nothing else navigates.
   const linkOf = (t: EventTarget | null) =>

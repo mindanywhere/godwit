@@ -202,6 +202,8 @@ type App struct {
 	route Route
 	gen   uint64 // bumped on every navigation; async results from an older gen are dropped
 
+	lastW, lastH float32 // the view size of the last build; a change forces another build below
+
 	fetch         func(ctx context.Context) (core.Settings, []core.Account, error) // what load reads; tests swap it
 	loadGen       uint64                                                           // bumped per load; older completions are dropped
 	loaded        bool

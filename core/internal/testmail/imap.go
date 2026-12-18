@@ -78,6 +78,7 @@ type IMAP struct {
 	drop        atomic.Int32 // FETCHes to let through + 1; 0 = no drop pending
 	cmds        atomic.Int64 // MOVE and COPY commands handled
 	dropAppend  atomic.Bool
+	rejectAppend atomic.Bool // APPEND answered NO "already saved ... by SMTP" (QQ)
 	dropExpunge atomic.Bool
 	logins      atomic.Int64
 	ids         []map[string]string // guarded by mu
@@ -100,6 +101,10 @@ func (s *IMAP) IDs() []map[string]string {
 // DropAfterNextAppend makes the next APPEND store the message and then close the
 // client's connection before the tagged OK.
 func (s *IMAP) DropAfterNextAppend() { s.dropAppend.Store(true) }
+
+// RejectAppendAsSaved answers APPEND with the NO QQ returns when its SMTP
+// already filed the message into Sent, without storing a second copy.
+func (s *IMAP) RejectAppendAsSaved() { s.rejectAppend.Store(true) }
 
 // DropOnNextUIDExpunge makes the next UID EXPUNGE close the client's
 // connection without expunging anything.
@@ -286,6 +291,9 @@ func (s session) Copy(set imap.NumSet, dest string) (*imap.CopyData, error) {
 
 // Append drops the APPENDUID data when UIDPLUS is disabled.
 func (s session) Append(mb string, r imap.LiteralReader, o *imap.AppendOptions) (*imap.AppendData, error) {
+	if s.s.rejectAppend.CompareAndSwap(true, false) {
+		return nil, &imap.Error{Type: imap.StatusResponseTypeNo, Text: "Mail already saved to Sent by SMTP, no need to APPEND again"}
+	}
 	d, err := s.Session.Append(mb, r, o)
 	if err == nil && s.s.dropAppend.CompareAndSwap(true, false) {
 		s.conn.Conn.Close()

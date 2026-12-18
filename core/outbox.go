@@ -497,11 +497,30 @@ func (s *Service) archiveItem(ctx, wctx context.Context, c *imapclient.Client, s
 		return err
 	}()
 	if err != nil {
+		// Some providers (notably QQ) save a copy to Sent themselves when they
+		// accept the message over SMTP, and refuse our APPEND with a NO. The mail
+		// is already filed; treating that as uncertain leaves the outbox stuck.
+		if alreadyInSent(err) {
+			return s.finishOutbox(wctx, o)
+		}
 		// Possibly appended: the next round looks before appending again.
 		_, err = s.setOutbox(wctx, o, "archive_uncertain", err.Error())
 		return err
 	}
 	return s.finishOutbox(wctx, o)
+}
+
+// alreadyInSent recognises a provider's refusal to APPEND a message it has
+// already filed into Sent itself (QQ: "Mail already saved to Sent by SMTP, no
+// need to APPEND again"). Such a NO means the archive is done, not uncertain.
+func alreadyInSent(err error) bool {
+	var imapErr *imap.Error
+	if !errors.As(err, &imapErr) || imapErr.Type != imap.StatusResponseTypeNo {
+		return false
+	}
+	msg := strings.ToLower(imapErr.Text)
+	return strings.Contains(msg, "already saved") && strings.Contains(msg, "sent") ||
+		strings.Contains(msg, "no need to append") || strings.Contains(msg, "already in sent")
 }
 
 // outboxFrom is the outbox state machine (ADR 0006), the states each state

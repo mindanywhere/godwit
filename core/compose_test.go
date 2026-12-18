@@ -211,6 +211,21 @@ func TestArchiveUncertainNotDuplicated(t *testing.T) {
 	assert.Len(t, e.smtp.Messages(), 1)
 }
 
+// QQ's SMTP files a copy into Sent itself and refuses our APPEND with a NO.
+// That is an archive already done, not an uncertain one: the outbox must finish
+// cleanly instead of waiting for the user to confirm.
+func TestProviderSavedSentRefusesAppend(t *testing.T) {
+	e := newSendEnv(t, false)
+	e.sendNew(t)
+	e.im.RejectAppendAsSaved()
+	e.sync(t)
+	assert.Equal(t, "done", e.state(t), "a refused duplicate APPEND is not an uncertain archive")
+	out, err := e.s.ListOutbox(bg, e.acc.ID)
+	require.NoError(t, err)
+	assert.Empty(t, out)
+	assert.Len(t, e.smtp.Messages(), 1)
+}
+
 // A sync sends before it pushes local changes: queued ops never hold the outbox.
 func TestOutboxBeforePush(t *testing.T) {
 	e := newSendEnv(t, false)

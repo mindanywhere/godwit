@@ -875,6 +875,22 @@ func TestPrepareBodyProxiesRemoteImages(t *testing.T) {
 	assert.NotContains(t, out, "javascript")
 }
 
+func TestPrepareBodyInlinesCachedBackground(t *testing.T) {
+	cached := "data:image/png;base64,AAAA"
+	data := func(src string) (string, int64, int64, bool) {
+		if src == "https://cdn.example/bg.jpg" {
+			return cached, 4, 20 * 30, true
+		}
+		return "", 0, 0, false
+	}
+	in := `<table data-bg="https://cdn.example/bg.jpg" style="color: red"><tr><td data-bg="https://cdn.example/other.jpg">x</td></tr></table>`
+	out, tokens := prepareBody(in, imagefetch.NewBudget(), 12, noDims, data)
+	assert.Contains(t, out, `background-image:url(`+cached+`)`, "a cached background image is inlined like img")
+	assert.Contains(t, out, `background-image:url(`+proxied(12, "https://cdn.example/other.jpg")+`)`, "one not cached still uses the proxy")
+	assert.NotContains(t, out, "data-bg")
+	assert.Len(t, tokens, 1)
+}
+
 func TestPrepareBodyCapsRemoteImages(t *testing.T) {
 	var in strings.Builder
 	for i := range imagefetch.MaxImages + 5 {

@@ -75,7 +75,7 @@ func TestSanitizeComposeStripsRemote(t *testing.T) {
 }
 
 func TestSanitizeImageSrcForms(t *testing.T) {
-	bad := []string{"/tracking", "tracking.gif", "../x.gif", `\\host/x`, `/\host/x`, `\/host/x`, "data:image/png;base64,AAAA", "ftp://h/x", "https:///x", "https://h/\tx"}
+	bad := []string{"/tracking", "tracking.gif", "../x.gif", `\\host/x`, `/\host/x`, `\/host/x`, "data:image/svg+xml;base64,AAAA", "data:text/html;base64,AAAA", "ftp://h/x", "https:///x", "https://h/\tx"}
 	for _, src := range bad {
 		in := `<img src="` + src + `">`
 		for _, load := range []bool{false, true} {
@@ -86,6 +86,9 @@ func TestSanitizeImageSrcForms(t *testing.T) {
 	}
 	safe, _, _ := mail.Sanitize(`<img src="https://h.example/x.gif">`, nil, true)
 	assert.Contains(t, safe, `src="https://h.example/x.gif"`)
+	// A mail's own image (a chart, say) is kept; the reader checks its size.
+	safe, _, _ = mail.Sanitize(`<img src="data:image/png;base64,AAAA">`, nil, false)
+	assert.Contains(t, safe, `src="data:image/png;base64,AAAA"`)
 }
 
 func TestImageMapAreaLinksNotNavigable(t *testing.T) {
@@ -135,6 +138,25 @@ func TestSanitizeBackgroundImage(t *testing.T) {
 
 	safe, _, _ = mail.Sanitize(src, nil, false)
 	assert.NotContains(t, safe, "data-bg")
+	assert.NotContains(t, mail.SanitizeCompose(src), "data-bg")
+}
+
+// HTML 4 background attributes (bank and marketing mail) hold image addresses:
+// they take the data-bg path like style url(), instead of being dropped.
+func TestSanitizeLegacyBackgroundAttribute(t *testing.T) {
+	src := `<html><body background="https://c.example/canvas.gif">` +
+		`<table background="https://c.example/frame.png" style="background-repeat:no-repeat;background-position:center"><tr>` +
+		`<td background="//c.example/cell.jpg" bgcolor="#fff">x</td></tr></table></body></html>`
+	safe, blocked, _ := mail.Sanitize(src, nil, true)
+	assert.Contains(t, safe, `data-bg="https://c.example/canvas.gif"`)
+	assert.Contains(t, safe, `data-bg="https://c.example/frame.png"`)
+	assert.Contains(t, safe, `data-bg="https://c.example/cell.jpg"`)
+	assert.Equal(t, 3, blocked)
+	assert.NotContains(t, safe, "background=")
+
+	safe, _, _ = mail.Sanitize(src, nil, false)
+	assert.NotContains(t, safe, "data-bg")
+	assert.NotContains(t, safe, "c.example")
 	assert.NotContains(t, mail.SanitizeCompose(src), "data-bg")
 }
 

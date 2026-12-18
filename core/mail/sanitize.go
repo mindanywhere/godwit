@@ -23,6 +23,10 @@ var remoteURL = regexp.MustCompile(`(?i)^https?://[^\s\\]+$`)
 
 const cidScheme = "godwit-cid:" // bluemonday drops cid:, so it is swapped for this until the final pass
 
+// dataScheme is the placeholder for a data: image the mail embedded itself
+// (a chart, say): bluemonday drops data:, finish restores it if it is a safe image.
+const dataScheme = "godwit-data:"
+
 // Safe CSS values: no parentheses except rgb()/rgba(), so url(), expression() and @import cannot occur.
 var cssValue = regexp.MustCompile(`(?i)^([a-z0-9#%.,/\s'"\-+_]|rgba?\([0-9.,\s%]*\))+$`)
 
@@ -55,7 +59,7 @@ func policy() *bluemonday.Policy {
 	p.AllowAttrs("cellspacing", "cellpadding", "border").Matching(bluemonday.Integer).OnElements("table")
 	p.AllowAttrs(bgAttr).Matching(remoteURL).Globally() // set by prepare from a background url()
 	p.AllowStyles(cssProps...).Matching(cssValue).Globally()
-	p.AllowURLSchemes("http", "https", "mailto", strings.TrimSuffix(cidScheme, ":"))
+	p.AllowURLSchemes("http", "https", "mailto", strings.TrimSuffix(cidScheme, ":"), strings.TrimSuffix(dataScheme, ":"))
 	p.RequireNoFollowOnLinks(false)
 	return p
 }
@@ -248,6 +252,19 @@ func prepare(src string, received bool) (string, int, int, []styleSheet, bool) {
 				setAttr(n, "style", st)
 			}
 		}
+		if bg, ok := attr(n, "background"); ok { // HTML 4 table/td background: an image URL, not the colour bgcolor
+			delAttr(n, "background")
+			if _, has := attr(n, bgAttr); !has {
+				u := strings.TrimSpace(bg)
+				if protoRelative(u) {
+					u = "https:" + u
+				}
+				if safeRemoteImage(u) {
+					blocked++
+					setAttr(n, bgAttr, u)
+				}
+			}
+		}
 		if n.DataAtom != atom.Img {
 			return
 		}
@@ -264,6 +281,8 @@ func prepare(src string, received bool) (string, int, int, []styleSheet, bool) {
 		switch {
 		case len(s) >= 4 && strings.EqualFold(s[:4], "cid:"):
 			setAttr(n, "src", cidScheme+url.QueryEscape(cleanID(s[4:])))
+		case len(s) >= 11 && strings.HasPrefix(strings.ToLower(s), "data:"):
+			setAttr(n, "src", dataScheme+url.QueryEscape(s))
 		case isRemote(s):
 			blocked++
 			if strings.HasPrefix(s, "//") { // backslash forms stay as-is and are rejected later
@@ -310,6 +329,21 @@ func prepare(src string, received bool) (string, int, int, []styleSheet, bool) {
 
 var allowedImage = map[string]bool{"image/png": true, "image/jpeg": true, "image/gif": true, "image/webp": true}
 
+// safeDataImage reports whether src is a data: URL of a supported image type.
+// Decoding, size and pixel limits are the reader's budget; a non-image (SVG in
+// particular) never reaches it here.
+func safeDataImage(src string) bool {
+	if len(src) < len("data:,") || !strings.HasPrefix(strings.ToLower(src), "data:") {
+		return false
+	}
+	meta, payload, ok := strings.Cut(src[len("data:"):], ",")
+	if !ok || payload == "" {
+		return false
+	}
+	mime := strings.ToLower(strings.TrimSuffix(meta, ";base64"))
+	return allowedImage[mime]
+}
+
 // finish applies the display contract on bluemonday's output. In compose,
 // a cid in keep stays a cid: and every other image source goes.
 func finish(safe string, inline map[string]Attachment, keep map[string]bool, loadRemote, compose bool) string {
@@ -337,9 +371,16 @@ func finish(safe string, inline map[string]Attachment, keep map[string]bool, loa
 				} else {
 					setAttr(n, "src", "data:"+ct+";base64,"+base64.StdEncoding.EncodeToString(a.Data))
 				}
+			case !compose && strings.HasPrefix(src, dataScheme):
+				d, err := url.QueryUnescape(strings.TrimPrefix(src, dataScheme))
+				if err != nil || !safeDataImage(d) {
+					delAttr(n, "src")
+				} else {
+					setAttr(n, "src", d) // the reader's budget checks its size
+				}
 			case !compose && loadRemote && safeRemoteImage(src):
 				// validated absolute http(s): keep
-			default: // relative, backslash forms, data:, other schemes, remote when not allowed
+			default: // relative, backslash forms, other schemes, remote when not allowed
 				delAttr(n, "src")
 			}
 		case atom.A, atom.Area:

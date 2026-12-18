@@ -160,11 +160,18 @@ func (p *preparer) background(n *html.Node) {
 	if l := strings.ToLower(src); !strings.HasPrefix(l, "http://") && !strings.HasPrefix(l, "https://") {
 		return
 	}
-	u := p.proxy(src)
-	if u == "" {
+	// A cached image goes as data:, as it does for img: WebView2 never asks
+	// a custom-scheme subresource of the proxy (reader_body.go:27).
+	image := ""
+	if u, size, px, ok := p.dataURL(src); ok && p.budget.TakeInline(size, px) == nil {
+		image = u
+	} else if u := p.proxy(src); u != "" {
+		image = u
+	}
+	if image == "" {
 		return
 	}
-	decl := "background-image:url(" + u + ")"
+	decl := "background-image:url(" + image + ")"
 	if st := attrIndex(n, "style"); st >= 0 {
 		n.Attr[st].Val = strings.TrimRight(strings.TrimSpace(n.Attr[st].Val), ";") + ";" + decl
 		return

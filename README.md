@@ -68,6 +68,21 @@ mise run web:check
 mise run build       # package for this machine into dist/
 ```
 
+On Windows, **double-click `scripts/build-installer.cmd`** to run the whole manual
+packaging flow: it stops a running Godwit, cleans `dist/`, builds, and prints the
+installer path. The window stays open so you can read the output. All paths are
+derived from the script's own location, so it works on any device. For
+command-line use, call the PowerShell script directly:
+
+```sh
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-installer.ps1
+```
+
+The generated `dist/windows-<arch>/godwit-var-long-setup-<version>-<arch>.exe`
+is one installer for both a fresh install and an in-place upgrade (use `/S` for
+a silent install). This fork has no separate automatic-update package; see the
+comment in `mygo.config.ts`.
+
 Native and web UI translations share `internal/i18n/en.json` and `zh-Hans.json`, using ICU MessageFormat. Edit these catalogs, run `mise run generate` to update the Go and TypeScript accessors, and validate with `go tool mygo i18n check`. MyGo's generated Go/TypeScript accessors and client are ignored by Git; do not edit them directly. Development, packaging and `mise run web:check` / `web:test` generate them automatically; run `mise run generate` before using Go commands directly.
 
 Development builds (`mygo dev` and `go run`) use a separate `Godwit-dev` data

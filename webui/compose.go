@@ -239,6 +239,12 @@ func (p *ComposePage) Load(ctx context.Context) (ComposeState, error) {
 		return ComposeState{}, err
 	}
 	editable := s.adopt(d)
+	// The body's inline images are stored as cid: assets; show them as data:
+	// URLs to the editor (which only accepts data: images). Never save this.
+	editable, err = svc.InlineDraftImages(ctx, editable)
+	if err != nil {
+		return ComposeState{}, err
+	}
 	sig, err := svc.SignatureShown(ctx, s.signature)
 	if err != nil {
 		return ComposeState{}, err

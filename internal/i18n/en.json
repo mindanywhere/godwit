@@ -49,6 +49,17 @@
       }
     }
   },
+  "compose_paste_image_failed": "Couldn''t paste the image: {arg1}",
+  "@compose_paste_image_failed": {
+    "placeholders": {
+      "arg1": {
+        "type": "String"
+      }
+    }
+  },
+  "compose_paste_image_bad_format": "use a PNG, JPEG, GIF or WebP image",
+  "compose_paste_image_too_large": "the image is over 512 KB",
+  "compose_paste_image_too_many": "at most 4 images in the body",
   "compose_bcc": "Bcc",
   "compose_bcc_input": "Add Bcc recipients",
   "compose_body": "Message body",

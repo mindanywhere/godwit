@@ -245,6 +245,34 @@ func (s *Service) SaveDraft(ctx context.Context, d Draft) (Draft, error) {
 	// Draft changes and Send never interleave.
 	s.editMu.Lock()
 	defer s.editMu.Unlock()
+	// Turn the body's pasted data: images into stored cid: assets before
+	// sanitizing (sanitize keeps known cids, drops data:). New drafts (ID 0)
+	// come from buildDraft with no pasted images and no draft_id to own them.
+	var assetStmts []sqlite.Statement
+	if d.ID != 0 {
+		known, err := s.signatureCIDs(ctx)
+		if err != nil {
+			return Draft{}, err
+		}
+		dcids, err := s.draftCIDs(ctx, d.ID)
+		if err != nil {
+			return Draft{}, err
+		}
+		for id := range dcids {
+			known[id] = true
+		}
+		var assets string
+		assets, assetStmts, err = draftAssets(d.ID, d.HTML, known)
+		if err != nil {
+			return Draft{}, err
+		}
+		d.HTML = assets
+		for _, st := range assetStmts {
+			if _, err := s.db.Execute(ctx, st.SQL, st.Args...); err != nil {
+				return Draft{}, err
+			}
+		}
+	}
 	html, err := s.sanitizeDraft(ctx, d.HTML) // stored safe, so every read of a draft is safe
 	if err != nil {
 		return Draft{}, err
@@ -288,6 +316,12 @@ func (s *Service) SaveDraft(ctx context.Context, d Draft) (Draft, error) {
 	}
 	if r.Changes == 0 {
 		return Draft{}, fmt.Errorf("draft %d not found", d.ID)
+	}
+	// Drop assets the new body no longer shows (a stale UPDATE leaves orphans;
+	// the next successful save clears them too).
+	unused := unusedDraftImagesSQL(d.ID, html)
+	if _, err := s.db.Execute(ctx, unused.SQL, unused.Args...); err != nil {
+		return Draft{}, err
 	}
 	return s.GetDraft(ctx, d.ID)
 }
@@ -627,6 +661,13 @@ func (s *Service) enqueue(ctx context.Context, draftID, rev int64, checked []str
 	imgs, err := s.signatureImages(ctx, true) // an unknown cid was dropped by GetDraft
 	if err != nil {
 		return err
+	}
+	dimgs, err := s.draftImages(ctx, draftID, true) // the body's own pasted images
+	if err != nil {
+		return err
+	}
+	for id, a := range dimgs {
+		imgs[id] = a
 	}
 	var related []mail.Attachment
 	total := int64(len(d.HTML))

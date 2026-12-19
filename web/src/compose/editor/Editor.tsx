@@ -8,13 +8,14 @@ import {
   useContext,
   useEffect,
   useImperativeHandle,
+  useMemo,
   useRef,
   useState,
 } from "react";
 import { createPortal } from "react-dom";
 import type { T } from "@/shared/i18n";
 import { deserialize, fromHTML, offsetOf, toHTML, toText } from "./html";
-import { plugins } from "./plugins";
+import { composePlugins, type PasteImageError } from "./plugins";
 import { Toolbar } from "./Toolbar";
 
 /** A ⌘K on a selection: the body's plain text (toText) and the selection's [start, end) in it. */
@@ -69,6 +70,7 @@ export function Editor(props: {
   placeholder: string;
   onChange(html: string): void;
   onComposing(on: boolean): void;
+  onImageError?(e: PasteImageError): void;
   t: T;
   attach?: ReactNode;
   onCmdK?(s: CmdKSelection): void;
@@ -76,12 +78,20 @@ export function Editor(props: {
   popover?: ReactNode;
   ref?: Ref<EditorHandle>;
 }) {
-  const { initial, readOnly, placeholder, onChange, onComposing, t, attach, onCmdK } = props;
+  const { initial, readOnly, placeholder, onChange, onComposing, onImageError, t, attach, onCmdK } =
+    props;
   const { toolbarSlot, popover, ref } = props;
   const held = !!popover;
+  // Keep the editor's plugins stable: the callback lives in a ref the paste plugin reads.
+  const imageError = useRef(onImageError);
+  imageError.current = onImageError;
+  const editorPlugins = useMemo(
+    () => [...composePlugins((e) => imageError.current?.(e)), HeldBlockPlugin],
+    [],
+  );
   const editor = usePlateEditor({
-    plugins: [...plugins, HeldBlockPlugin],
-    value: (e) => fromHTML(e, initial),
+    plugins: editorPlugins,
+    value: (e) => fromHTML(e, initial, true), // load saved body images too
   });
   // The body setValue made, the page's own and no edit. Slate reports changes a microtask later, so the
   // next report is matched against it, never assumed to be it.
@@ -90,7 +100,7 @@ export function Editor(props: {
     ref,
     () => ({
       setValue(html) {
-        editor.tf.withNewBatch(() => editor.tf.setValue(deserialize(editor, html)));
+        editor.tf.withNewBatch(() => editor.tf.setValue(deserialize(editor, html, true)));
         set.current = toHTML(editor.children);
       },
     }),

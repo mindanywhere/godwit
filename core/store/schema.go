@@ -601,6 +601,13 @@ var Migrations = [][]string{{
 	// The folder's message count on the server, from the last sync's SELECT:
 	// what the UI reports beside the local count. NULL: not known yet.
 	`ALTER TABLE folders ADD COLUMN server_total INTEGER`,
+}, {
+	// Inline images pasted into a draft's body: sniffed png/jpeg/gif/webp,
+	// content-addressed by cid. Stored per draft so deleting the draft
+	// cascades; the body refers to them as cid:draft-<hash>@godwit.
+	`CREATE TABLE draft_images (draft_id INTEGER NOT NULL REFERENCES drafts(id) ON DELETE CASCADE,
+		cid TEXT NOT NULL, content_type TEXT NOT NULL, data BLOB NOT NULL,
+		PRIMARY KEY(draft_id, cid))`,
 }}
 
 // HistoryRowsVersion is the schema version that keeps a conversation's

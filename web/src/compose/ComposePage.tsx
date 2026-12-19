@@ -268,6 +268,7 @@ function Compose({
   const [attachments, setAttachments] = useState<Attachment[]>(state.attachments);
   const [tooLarge, setTooLarge] = useState<string[]>([]);
   const [failed, setFailed] = useState<string[]>([]);
+  const [imageError, setImageError] = useState("");
   const [warnings, setWarnings] = useState<{ list: SendWarning[]; digest: string }>({
     list: [],
     digest: "",
@@ -908,6 +909,20 @@ function Compose({
                       placeholder={wit && !state.wit.translateOnly ? t("wit.compose.empty") : ""}
                       onChange={(body) => edit({ body })}
                       onComposing={() => {}} // <main> tracks compositions, the fields' too
+                      onImageError={(e) =>
+                        setImageError(
+                          t(
+                            "compose.paste.image.failed",
+                            t(
+                              e === "too_many"
+                                ? "compose.paste.image.too_many"
+                                : e === "too_large"
+                                  ? "compose.paste.image.too_large"
+                                  : "compose.paste.image.bad_format",
+                            ),
+                          ),
+                        )
+                      }
                       t={t}
                       onCmdK={
                         wit && !locked && !witLocked && !state.wit.translateOnly
@@ -947,6 +962,19 @@ function Compose({
                   }
                   t={t}
                 />
+                {imageError && (
+                  <p role="alert" className="text-base text-destructive">
+                    {imageError}
+                    <button
+                      type="button"
+                      className="ms-2 underline"
+                      onClick={() => setImageError("")}
+                      aria-label={t("common.close")}
+                    >
+                      ×
+                    </button>
+                  </p>
+                )}
                 <Notices
                   warnings={warnings.list}
                   blocked={blocked}

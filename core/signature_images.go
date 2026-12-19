@@ -150,11 +150,19 @@ func (s *Service) signatureCIDs(ctx context.Context) (map[string]bool, error) {
 	return out, nil
 }
 
-// sanitizeDraft is mail.SanitizeDraft keeping the signature images.
+// sanitizeDraft is mail.SanitizeDraft keeping the signature images and the
+// draft body's own inline images (both are stored as cid: assets).
 func (s *Service) sanitizeDraft(ctx context.Context, html string) (string, error) {
 	cids, err := s.signatureCIDs(ctx)
 	if err != nil {
 		return "", err
+	}
+	dcids, err := s.allDraftCIDs(ctx)
+	if err != nil {
+		return "", err
+	}
+	for id := range dcids {
+		cids[id] = true
 	}
 	return mail.SanitizeDraft(html, cids), nil
 }
